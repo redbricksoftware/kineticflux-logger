@@ -17,7 +17,8 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "pino": "^9.6.0"
+    "pino": "^9.6.0",
+    "pino-pretty": "^13.0.0"
   },
   "devDependencies": {
     "@nestjs/common": "^11.1.19",
@@ -27,7 +28,6 @@
     "@typescript-eslint/parser": "^8.59.1",
     "eslint": "^10.3.0",
     "jest": "^30.3.0",
-    "pino-pretty": "^13.0.0",
     "ts-jest": "^29.4.9",
     "typescript": "^6.0.3"
   },
