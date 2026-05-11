@@ -1,0 +1,319 @@
+import { Writable } from 'stream';
+import { KFLogger } from '../src/kfLogger';
+import { KFLoggerMock } from '../src/kfLogger.mock';
+
+/** Captures pino JSON lines into a parseable array. */
+function makeTestDest(): { dest: Writable; lines: () => Record<string, unknown>[] } {
+  const raw: Record<string, unknown>[] = [];
+  const dest = new Writable({
+    write(chunk: Buffer, _enc: string, done: () => void) {
+      const text = chunk.toString().trim();
+      if (text) {
+        for (const line of text.split('\n')) {
+          const trimmed = line.trim();
+          if (trimmed) {
+            try { raw.push(JSON.parse(trimmed)); } catch { /* skip non-JSON */ }
+          }
+        }
+      }
+      done();
+    },
+  });
+  return { dest, lines: () => raw };
+}
+
+/** Wait for pino to flush its async write queue. */
+function flush(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve));
+}
+
+describe('KFLogger', () => {
+  describe('basic log output', () => {
+    it('writes an info line with service and msg fields', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, level: 'debug', destination: dest });
+
+      logger.info('hello world');
+      await flush();
+
+      expect(lines()).toHaveLength(1);
+      expect(lines()[0]).toMatchObject({ service: 'test-svc', msg: 'hello world' });
+      expect((lines()[0] as any).level).toBe('info');
+    });
+
+    it('info() is an alias for log()', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      logger.log('via log');
+      logger.info('via info');
+      await flush();
+
+      expect(lines()).toHaveLength(2);
+      expect((lines()[0] as any).level).toBe('info');
+      expect((lines()[1] as any).level).toBe('info');
+    });
+
+    it('warn() writes a warn-level line', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      logger.warn('something fishy');
+      await flush();
+
+      expect((lines()[0] as any).level).toBe('warn');
+      expect(lines()[0]).toMatchObject({ msg: 'something fishy' });
+    });
+
+    it('debug() writes a debug-level line', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, level: 'debug', destination: dest });
+
+      logger.debug('trace info');
+      await flush();
+
+      expect((lines()[0] as any).level).toBe('debug');
+    });
+
+    it('verbose() maps to trace level', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, level: 'trace', destination: dest });
+
+      logger.verbose('very verbose');
+      await flush();
+
+      expect((lines()[0] as any).level).toBe('trace');
+    });
+
+    it('fatal() writes a fatal-level line', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      logger.fatal('system down');
+      await flush();
+
+      expect((lines()[0] as any).level).toBe('fatal');
+    });
+  });
+
+  describe('string context (NestJS compatibility)', () => {
+    it('string second arg becomes context field', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      logger.info('starting', 'NestFactory');
+      await flush();
+
+      expect(lines()[0]).toMatchObject({ context: 'NestFactory', msg: 'starting' });
+    });
+
+    it('string context on warn', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      logger.warn('low memory', 'MemoryService');
+      await flush();
+
+      expect(lines()[0]).toMatchObject({ context: 'MemoryService' });
+    });
+  });
+
+  describe('LogContext object', () => {
+    it('LogContext fields are merged into the log line', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      logger.info('flow created', { orgId: 'org-123', correlationId: 'req-abc' });
+      await flush();
+
+      expect(lines()[0]).toMatchObject({ orgId: 'org-123', correlationId: 'req-abc', msg: 'flow created' });
+    });
+
+    it('arbitrary fields in LogContext are included', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      logger.warn('rate limited', { userId: 'u-999', retryAfter: 60 });
+      await flush();
+
+      expect(lines()[0]).toMatchObject({ userId: 'u-999', retryAfter: 60 });
+    });
+  });
+
+  describe('error() serialization', () => {
+    it('Error object in second arg is serialized to err field', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      const err = new Error('connection refused');
+      logger.error('vault failed', err);
+      await flush();
+
+      expect(lines()[0]).toMatchObject({ msg: 'vault failed' });
+      expect((lines()[0] as any).err).toBeDefined();
+      expect((lines()[0] as any).err.message).toBe('connection refused');
+      expect(typeof (lines()[0] as any).err.stack).toBe('string');
+    });
+
+    it('Error + LogContext together', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      const err = new Error('timeout');
+      logger.error('request failed', err, { orgId: 'org-456' });
+      await flush();
+
+      expect(lines()[0]).toMatchObject({ msg: 'request failed', orgId: 'org-456' });
+      expect((lines()[0] as any).err.message).toBe('timeout');
+    });
+
+    it('LogContext with err key is also serialized', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      const err = new Error('disk full');
+      logger.error('write failed', { err, orgId: 'org-789' });
+      await flush();
+
+      expect((lines()[0] as any).err.message).toBe('disk full');
+      expect(lines()[0]).toMatchObject({ orgId: 'org-789' });
+    });
+
+    it('NestJS compat: string second arg is stored as stack field', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      logger.error('something broke', 'Error: something broke\n    at Object.<anonymous>');
+      await flush();
+
+      expect(lines()[0]).toMatchObject({ msg: 'something broke' });
+      expect((lines()[0] as any).stack).toContain('Error: something broke');
+    });
+  });
+
+  describe('level gating', () => {
+    it('debug messages are suppressed when level is info', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, level: 'info', destination: dest });
+
+      logger.debug('this should not appear');
+      logger.info('this should appear');
+      await flush();
+
+      expect(lines()).toHaveLength(1);
+      expect(lines()[0]).toMatchObject({ msg: 'this should appear' });
+    });
+
+    it('setLogLevels with warn and error suppresses info', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, level: 'debug', destination: dest });
+
+      logger.setLogLevels(['warn', 'error']);
+      logger.info('suppressed');
+      logger.warn('visible');
+      await flush();
+
+      expect(lines()).toHaveLength(1);
+      expect(lines()[0]).toMatchObject({ msg: 'visible' });
+    });
+
+    it('setLogLevels with verbose maps to trace threshold', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, level: 'info', destination: dest });
+
+      logger.setLogLevels(['verbose']);
+      logger.verbose('trace-level msg');
+      await flush();
+
+      expect(lines()).toHaveLength(1);
+      expect((lines()[0] as any).level).toBe('trace');
+    });
+  });
+
+  describe('child()', () => {
+    it('child logger pre-binds context fields to every call', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      const child = logger.child({ correlationId: 'req-xyz', orgId: 'org-123' });
+      child.info('inside request handler');
+      await flush();
+
+      expect(lines()[0]).toMatchObject({
+        correlationId: 'req-xyz',
+        orgId: 'org-123',
+        msg: 'inside request handler',
+      });
+    });
+
+    it('child logger does not affect parent logger', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      const child = logger.child({ correlationId: 'req-xyz' });
+      child.info('child message');
+      logger.info('parent message');
+      await flush();
+
+      expect(lines()).toHaveLength(2);
+      expect((lines()[0] as any).correlationId).toBe('req-xyz');
+      expect((lines()[1] as any).correlationId).toBeUndefined();
+    });
+  });
+});
+
+describe('KFLoggerMock', () => {
+  it('records log calls without console output', () => {
+    const mock = new KFLoggerMock();
+    mock.info('hello');
+    mock.warn('careful');
+    mock.error('boom');
+
+    expect(mock.calls).toHaveLength(3);
+    expect(mock.calls[0]).toMatchObject({ level: 'info', message: 'hello' });
+    expect(mock.calls[1]).toMatchObject({ level: 'warn', message: 'careful' });
+    expect(mock.calls[2]).toMatchObject({ level: 'error', message: 'boom' });
+  });
+
+  it('reset() clears recorded calls', () => {
+    const mock = new KFLoggerMock();
+    mock.info('first');
+    mock.reset();
+
+    expect(mock.calls).toHaveLength(0);
+  });
+
+  it('child() returns itself (preserves recorded calls)', () => {
+    const mock = new KFLoggerMock();
+    const child = mock.child({ orgId: 'org-1' });
+
+    child.info('from child');
+
+    expect(mock.calls).toHaveLength(1);
+    expect(child).toBe(mock);
+  });
+
+  it('log() records at info level', () => {
+    const mock = new KFLoggerMock();
+    mock.log('nest log');
+    expect(mock.calls[0]).toMatchObject({ level: 'info', message: 'nest log' });
+  });
+
+  it('debug() records at debug level', () => {
+    const mock = new KFLoggerMock();
+    mock.debug('debug msg');
+    expect(mock.calls[0]).toMatchObject({ level: 'debug', message: 'debug msg' });
+  });
+
+  it('verbose() records at verbose level', () => {
+    const mock = new KFLoggerMock();
+    mock.verbose('verbose msg');
+    expect(mock.calls[0]).toMatchObject({ level: 'verbose', message: 'verbose msg' });
+  });
+
+  it('fatal() records at fatal level', () => {
+    const mock = new KFLoggerMock();
+    mock.fatal('fatal msg');
+    expect(mock.calls[0]).toMatchObject({ level: 'fatal', message: 'fatal msg' });
+  });
+});
