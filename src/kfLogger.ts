@@ -82,19 +82,25 @@ export class KFLogger implements LoggerService {
   }
 
   // ─── LoggerService interface ─────────────────────────────────────────────────
+  //
+  // The optional 3rd `nestContext` arg captures the bound logger name that
+  // NestJS's `Logger` instance appends when the caller passes a LogContext
+  // object instead of a context string. Example: `new Logger('Foo').log(msg, { x })`
+  // forwards as `loggerService.log(msg, { x }, 'Foo')`. Without this arg, the
+  // bound 'Foo' would be silently dropped.
 
-  log(message: unknown, contextOrMeta?: string | LogContext): void {
+  log(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
     const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.info(this._bindings(context, meta), String(message));
+    this._pino.info(this._bindings(context ?? nestContext, meta), String(message));
   }
 
-  info(message: unknown, contextOrMeta?: string | LogContext): void {
-    this.log(message, contextOrMeta);
+  info(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
+    this.log(message, contextOrMeta, nestContext);
   }
 
-  warn(message: unknown, contextOrMeta?: string | LogContext): void {
+  warn(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
     const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.warn(this._bindings(context, meta), String(message));
+    this._pino.warn(this._bindings(context ?? nestContext, meta), String(message));
   }
 
   /**
@@ -127,20 +133,20 @@ export class KFLogger implements LoggerService {
     this._pino.error(extra, String(message));
   }
 
-  debug(message: unknown, contextOrMeta?: string | LogContext): void {
+  debug(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
     const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.debug(this._bindings(context, meta), String(message));
+    this._pino.debug(this._bindings(context ?? nestContext, meta), String(message));
   }
 
   /** Maps to pino's 'trace' level. */
-  verbose(message: unknown, contextOrMeta?: string | LogContext): void {
+  verbose(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
     const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.trace(this._bindings(context, meta), String(message));
+    this._pino.trace(this._bindings(context ?? nestContext, meta), String(message));
   }
 
-  fatal(message: unknown, contextOrMeta?: string | LogContext): void {
+  fatal(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
     const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.fatal(this._bindings(context, meta), String(message));
+    this._pino.fatal(this._bindings(context ?? nestContext, meta), String(message));
   }
 
   /**

@@ -116,6 +116,32 @@ describe('KFLogger', () => {
 
       expect(lines()[0]).toMatchObject({ context: 'MemoryService' });
     });
+
+    it('NestJS-forwarded bound context (3rd arg) is captured when 2nd arg is meta', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      // Mirrors what `new Logger('HealthPoller').log(msg, { meta })` forwards as.
+      logger.log('kf_health_probe_duration_ms', { entityId: 'a', durationMs: 5 }, 'HealthPoller');
+      await flush();
+
+      expect(lines()[0]).toMatchObject({
+        context: 'HealthPoller',
+        entityId: 'a',
+        durationMs: 5,
+        msg: 'kf_health_probe_duration_ms',
+      });
+    });
+
+    it('explicit string context (2nd arg) wins over NestJS-forwarded 3rd arg', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      logger.warn('queue stalled', 'ExplicitCtx', 'BoundCtx');
+      await flush();
+
+      expect(lines()[0]).toMatchObject({ context: 'ExplicitCtx' });
+    });
   });
 
   describe('LogContext object', () => {
