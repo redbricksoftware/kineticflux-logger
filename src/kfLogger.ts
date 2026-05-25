@@ -21,6 +21,14 @@ function buildPino(options: KFLoggerOptions): PinoLogger {
   const pinoOptions: LoggerOptions = {
     level,
     base: { service: options.service },
+    redact: [
+      'req.headers.authorization',
+      '*.sessionToken',
+      '*.registrationToken',
+      '*.password',
+      '*.secret',
+      '*.apiKey',
+    ],
     formatters: {
       level: (label: string) => ({ level: label }),
     },
