@@ -394,6 +394,42 @@ describe('KFLogger redaction (HIGH-1)', () => {
   });
 });
 
+describe('stack-trace cap (LOW-2)', () => {
+  function logBigError(nodeEnv: string): any {
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = nodeEnv;
+    try {
+      const lines: any[] = [];
+      const destination = new Writable({
+        write(c: Buffer, _e: string, cb: () => void) {
+          const t = c.toString().trim();
+          for (const line of t.split('\n')) {
+            const tr = line.trim();
+            if (tr) {
+              try { lines.push(JSON.parse(tr)); } catch { /* skip */ }
+            }
+          }
+          cb();
+        },
+      });
+      const logger = new KFLogger({ service: 'test', destination, pretty: false, level: 'trace' });
+      const err = new Error('boom');
+      err.stack = 'Error: boom\n' + 'a'.repeat(20000);
+      logger.error('failed', err);
+      return lines[0];
+    } finally {
+      process.env.NODE_ENV = prev;
+    }
+  }
+
+  it('caps stack at 5000 chars in staging', () => {
+    expect(logBigError('staging').err.stack.length).toBeLessThanOrEqual(5000);
+  });
+  it('does not cap in development', () => {
+    expect(logBigError('development').err.stack.length).toBeGreaterThan(5000);
+  });
+});
+
 describe('pino-pretty dependency placement (LOW-1)', () => {
   it('pino-pretty is a devDependency, not a runtime dependency', () => {
     const pkg = JSON.parse(

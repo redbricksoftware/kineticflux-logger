@@ -46,7 +46,7 @@ function buildPino(options: KFLoggerOptions): PinoLogger {
     serializers: {
       err: (err: NodeJS.ErrnoException) => {
         const serialized = pino.stdSerializers.err(err);
-        if (process.env.NODE_ENV === 'production' && serialized.stack) {
+        if (process.env.NODE_ENV !== 'development' && serialized.stack) {
           serialized.stack = serialized.stack.slice(0, 5000);
         }
         return serialized;
