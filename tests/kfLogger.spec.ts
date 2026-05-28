@@ -391,3 +391,14 @@ describe('KFLogger redaction (HIGH-1)', () => {
     expect(JSON.stringify(lines()[0])).not.toContain('leak');
   });
 });
+
+describe('mock is not on the production barrel (MEDIUM-2)', () => {
+  it('root barrel does not export KFLoggerMock', async () => {
+    const barrel = await import('../src/index');
+    expect((barrel as any).KFLoggerMock).toBeUndefined();
+  });
+  it('testing subpath exports KFLoggerMock', async () => {
+    const testing = await import('../src/testing/index');
+    expect(typeof (testing as any).KFLoggerMock).toBe('function');
+  });
+});
