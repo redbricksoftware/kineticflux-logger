@@ -1,4 +1,6 @@
 import { Writable } from 'stream';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { KFLogger } from '../src/kfLogger';
 import { KFLoggerMock } from '../src/kfLogger.mock';
 
@@ -389,6 +391,16 @@ describe('KFLogger redaction (HIGH-1)', () => {
     expect(lines()[0].req.headers.authorization).toBe('[REDACTED]');
     expect(lines()[0].req.headers.cookie).toBe('[REDACTED]');
     expect(JSON.stringify(lines()[0])).not.toContain('leak');
+  });
+});
+
+describe('pino-pretty dependency placement (LOW-1)', () => {
+  it('pino-pretty is a devDependency, not a runtime dependency', () => {
+    const pkg = JSON.parse(
+      readFileSync(join(__dirname, '..', 'package.json'), 'utf8'),
+    ) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+    expect(pkg.dependencies?.['pino-pretty']).toBeUndefined();
+    expect(pkg.devDependencies?.['pino-pretty']).toBeDefined();
   });
 });
 
