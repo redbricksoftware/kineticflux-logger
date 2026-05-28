@@ -343,3 +343,51 @@ describe('KFLoggerMock', () => {
     expect(mock.calls[0]).toMatchObject({ level: 'fatal', message: 'fatal msg' });
   });
 });
+
+describe('KFLogger redaction (HIGH-1)', () => {
+  function capture(): { logger: KFLogger; lines: () => any[] } {
+    const out: any[] = [];
+    const destination = new Writable({
+      write(chunk: Buffer, _enc: string, cb: () => void) {
+        const text = chunk.toString().trim();
+        for (const line of text.split('\n')) {
+          const t = line.trim();
+          if (t) {
+            try { out.push(JSON.parse(t)); } catch { /* skip */ }
+          }
+        }
+        cb();
+      },
+    });
+    const logger = new KFLogger({ service: 'test', destination, pretty: false, level: 'trace' });
+    return { logger, lines: () => out };
+  }
+
+  function flushAsync(): Promise<void> {
+    return new Promise(resolve => setImmediate(resolve));
+  }
+
+  const topLevelKeys = [
+    'password', 'secret', 'apiKey', 'sessionToken', 'registrationToken',
+    'token', 'accessToken', 'refreshToken', 'clientSecret', 'authorization', 'key',
+  ];
+
+  topLevelKeys.forEach((k) => {
+    it(`redacts nested *.${k}`, async () => {
+      const { logger, lines } = capture();
+      logger.log('msg', { creds: { [k]: 'super-secret-value' } });
+      await flushAsync();
+      expect(lines()[0].creds[k]).toBe('[REDACTED]');
+      expect(JSON.stringify(lines()[0])).not.toContain('super-secret-value');
+    });
+  });
+
+  it('redacts req.headers.authorization and req.headers.cookie', async () => {
+    const { logger, lines } = capture();
+    logger.log('req', { req: { headers: { authorization: 'Bearer leak', cookie: 'kf_refresh=leak' } } });
+    await flushAsync();
+    expect(lines()[0].req.headers.authorization).toBe('[REDACTED]');
+    expect(lines()[0].req.headers.cookie).toBe('[REDACTED]');
+    expect(JSON.stringify(lines()[0])).not.toContain('leak');
+  });
+});

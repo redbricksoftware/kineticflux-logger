@@ -21,14 +21,25 @@ function buildPino(options: KFLoggerOptions): PinoLogger {
   const pinoOptions: LoggerOptions = {
     level,
     base: { service: options.service },
-    redact: [
-      'req.headers.authorization',
-      '*.sessionToken',
-      '*.registrationToken',
-      '*.password',
-      '*.secret',
-      '*.apiKey',
-    ],
+    redact: {
+      paths: [
+        'req.headers.authorization',
+        'req.headers.cookie',
+        'req.headers["set-cookie"]',
+        '*.sessionToken',
+        '*.registrationToken',
+        '*.password',
+        '*.secret',
+        '*.clientSecret',
+        '*.apiKey',
+        '*.token',
+        '*.accessToken',
+        '*.refreshToken',
+        '*.authorization',
+        '*.key',
+      ],
+      censor: '[REDACTED]',
+    },
     formatters: {
       level: (label: string) => ({ level: label }),
     },
