@@ -450,3 +450,198 @@ describe('mock is not on the production barrel (MEDIUM-2)', () => {
     expect(typeof (testing as any).KFLoggerMock).toBe('function');
   });
 });
+
+// ─── S8: deep/recursive redaction + AxiosError scrub (logger.md HIGH-1, HIGH-2) ──
+// Parsed JSON log lines have an arbitrary nested shape; assertions drill into
+// `line.a.b.authorization`, so the value type is intentionally loose (matches the
+// established `as any` access pattern used throughout the specs above).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type LogLine = Record<string, any>;
+
+function captureLogger(): { logger: KFLogger; lines: () => LogLine[] } {
+  const out: LogLine[] = [];
+  const destination = new Writable({
+    write(chunk: Buffer, _enc: string, cb: () => void) {
+      const text = chunk.toString().trim();
+      for (const line of text.split('\n')) {
+        const t = line.trim();
+        if (t) {
+          try { out.push(JSON.parse(t)); } catch { /* skip */ }
+        }
+      }
+      cb();
+    },
+  });
+  const logger = new KFLogger({ service: 'test', destination, pretty: false, level: 'trace' });
+  return { logger, lines: () => out };
+}
+
+function flushImmediate(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve));
+}
+
+describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
+  const capture = captureLogger;
+  const flushAsync = flushImmediate;
+
+  // The do-it-right key list from the security audit / code review.
+  const SENSITIVE_KEYS = [
+    'authorization', 'password', 'token', 'secret', 'apiKey', 'api_key',
+    'cookie', 'set-cookie', 'client_secret', 'clientSecret', 'refresh_token',
+    'refreshToken', 'access_token', 'accessToken', 'signingSecret', 'privateKey',
+    'sessionToken', 'registrationToken',
+  ];
+
+  SENSITIVE_KEYS.forEach((k) => {
+    it(`redacts a BARE TOP-LEVEL ${k}`, async () => {
+      const { logger, lines } = capture();
+      // KFLogger public arg order is (msg, meta) — meta is merged at the log root.
+      logger.log('top-level cred', { [k]: 'SUPERSECRET' });
+      await flushAsync();
+      expect(lines()[0][k]).toBe('[REDACTED]');
+      expect(JSON.stringify(lines()[0])).not.toContain('SUPERSECRET');
+    });
+  });
+
+  it('redacts a deeply nested {a:{b:{authorization}}} at any depth', async () => {
+    const { logger, lines } = capture();
+    logger.log('deep cred', { a: { b: { authorization: 'Bearer DEEP-SECRET' } } });
+    await flushAsync();
+    expect(lines()[0].a.b.authorization).toBe('[REDACTED]');
+    expect(JSON.stringify(lines()[0])).not.toContain('DEEP-SECRET');
+  });
+
+  it('redacts sensitive keys INSIDE arrays', async () => {
+    const { logger, lines } = capture();
+    logger.log('array creds', { items: [{ token: 'ARR-TOKEN' }, { secret: 'ARR-SECRET' }] });
+    await flushAsync();
+    expect(lines()[0].items[0].token).toBe('[REDACTED]');
+    expect(lines()[0].items[1].secret).toBe('[REDACTED]');
+    expect(JSON.stringify(lines()[0])).not.toContain('ARR-TOKEN');
+    expect(JSON.stringify(lines()[0])).not.toContain('ARR-SECRET');
+  });
+
+  it('redaction is case-insensitive on the key name', async () => {
+    const { logger, lines } = capture();
+    logger.log('mixed case', { nested: { ApiKey: 'CASE-SECRET', AUTHORIZATION: 'CASE-AUTH' } });
+    await flushAsync();
+    expect(lines()[0].nested.ApiKey).toBe('[REDACTED]');
+    expect(lines()[0].nested.AUTHORIZATION).toBe('[REDACTED]');
+    expect(JSON.stringify(lines()[0])).not.toContain('CASE-SECRET');
+    expect(JSON.stringify(lines()[0])).not.toContain('CASE-AUTH');
+  });
+
+  it('preserves non-sensitive sibling fields and the message intact', async () => {
+    const { logger, lines } = capture();
+    logger.log('partial redact', {
+      orgId: 'org-123',
+      flowId: 'flow-abc',
+      nested: { userId: 'u-9', token: 'KILL-ME' },
+      count: 42,
+    });
+    await flushAsync();
+    const line = lines()[0];
+    expect(line.orgId).toBe('org-123');
+    expect(line.flowId).toBe('flow-abc');
+    expect(line.nested.userId).toBe('u-9');
+    expect(line.nested.token).toBe('[REDACTED]');
+    expect(line.count).toBe(42);
+    expect(line.msg).toBe('partial redact');
+    expect(JSON.stringify(line)).not.toContain('KILL-ME');
+  });
+
+  it('does not crash on a circular reference in the meta object', async () => {
+    const { logger, lines } = capture();
+    const circular: Record<string, unknown> = { token: 'CIRC-SECRET', label: 'node' };
+    circular.self = circular;
+    logger.log('circular meta', circular);
+    await flushAsync();
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0].token).toBe('[REDACTED]');
+    expect(lines()[0].label).toBe('node');
+    expect(JSON.stringify(lines()[0])).not.toContain('CIRC-SECRET');
+  });
+
+  it('still redacts a one-level nested key (no regression from the prior path-based config)', async () => {
+    const { logger, lines } = capture();
+    logger.log('one level', { creds: { token: 'ONE-LEVEL-SECRET' } });
+    await flushAsync();
+    expect(lines()[0].creds.token).toBe('[REDACTED]');
+    expect(JSON.stringify(lines()[0])).not.toContain('ONE-LEVEL-SECRET');
+  });
+});
+
+describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
+  const capture = captureLogger;
+  const flushAsync = flushImmediate;
+
+  function makeAxiosError(): Error {
+    const e = new Error('Request failed with status code 401') as Error & Record<string, unknown>;
+    e.name = 'AxiosError';
+    e.isAxiosError = true;
+    e.code = 'ERR_BAD_REQUEST';
+    e.config = {
+      url: 'https://api.vendor.com/oauth/token',
+      method: 'post',
+      headers: {
+        Authorization: 'Bearer SECRET-BEARER',
+        Cookie: 'sid=SECRET-COOKIE',
+        'Content-Type': 'application/json',
+      },
+      data: '{"client_secret":"SECRET-CLIENT"}',
+    };
+    e.response = {
+      status: 401,
+      statusText: 'Unauthorized',
+      data: { access_token: 'AT-LEAK', refresh_token: 'RT-LEAK', error: 'invalid_grant' },
+    };
+    return e;
+  }
+
+  it('strips config.headers.Authorization and Cookie from a serialized AxiosError', async () => {
+    const { logger, lines } = capture();
+    logger.error('vendor oauth failed', makeAxiosError());
+    await flushAsync();
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('SECRET-BEARER');
+    expect(serialized).not.toContain('SECRET-COOKIE');
+    // Header object, if present, must not carry the live values.
+    const headers = lines()[0].err?.config?.headers;
+    if (headers) {
+      expect(headers.Authorization).not.toBe('Bearer SECRET-BEARER');
+      expect(headers.Cookie).not.toBe('sid=SECRET-COOKIE');
+    }
+  });
+
+  it('scrubs tokens out of response.data on an AxiosError', async () => {
+    const { logger, lines } = capture();
+    logger.error('vendor oauth failed', makeAxiosError());
+    await flushAsync();
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('AT-LEAK');
+    expect(serialized).not.toContain('RT-LEAK');
+    expect(serialized).not.toContain('SECRET-CLIENT');
+  });
+
+  it('keeps useful non-secret diagnostics (message, status, url) on the AxiosError', async () => {
+    const { logger, lines } = capture();
+    logger.error('vendor oauth failed', makeAxiosError());
+    await flushAsync();
+    const err = lines()[0].err;
+    expect(lines()[0].msg).toBe('vendor oauth failed');
+    expect(err.message).toBe('Request failed with status code 401');
+    expect(typeof err.stack).toBe('string');
+    // The request URL is safe to log; the response status is a useful diagnostic.
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).toContain('https://api.vendor.com/oauth/token');
+    expect(serialized).toContain('401');
+  });
+
+  it('leaves a plain (non-Axios) Error serialization intact', async () => {
+    const { logger, lines } = capture();
+    logger.error('plain failure', new Error('connection refused'));
+    await flushAsync();
+    expect(lines()[0].err.message).toBe('connection refused');
+    expect(typeof lines()[0].err.stack).toBe('string');
+  });
+});

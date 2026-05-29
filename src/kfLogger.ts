@@ -13,6 +13,141 @@ const NESTJS_TO_PINO: Record<string, LogLevelENUM> = {
 
 const LEVEL_ORDER: LogLevelENUM[] = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'];
 
+const REDACTED = '[REDACTED]';
+
+/**
+ * Credential-shaped keys redacted at ANY depth (top-level, arbitrarily nested,
+ * and inside arrays). Compared case-insensitively. This is the do-it-right list
+ * from the 2026-05-29 security audit (logger.md HIGH-1 / MED-L2) — it is the
+ * superset of the legacy pino `redact.paths` keys plus the OAuth/connector
+ * fields that real AxiosError bodies carry.
+ */
+const SENSITIVE_KEYS: ReadonlySet<string> = new Set(
+  [
+    'authorization',
+    'password',
+    'token',
+    'secret',
+    'apiKey',
+    'api_key',
+    'cookie',
+    'set-cookie',
+    'client_secret',
+    'clientSecret',
+    'refresh_token',
+    'refreshToken',
+    'access_token',
+    'accessToken',
+    'signingSecret',
+    'privateKey',
+    'sessionToken',
+    'registrationToken',
+  ].map((k) => k.toLowerCase()),
+);
+
+/**
+ * Recursively walk a log object and censor any value whose key matches
+ * SENSITIVE_KEYS (case-insensitive), at any depth and through arrays.
+ *
+ * pino's `redact.paths` only matches fixed path shapes (e.g. `*.token` is
+ * exactly one level deep), missing bare top-level keys, deep nesting, and keys
+ * inside arrays. Running this in `formatters.log` (which pino invokes on every
+ * log object) closes all three gaps regardless of caller nesting depth.
+ *
+ * The `err` key is deliberately skipped: pino runs `formatters.log` BEFORE the
+ * `err` serializer, so the value here is still a live `Error` instance. Copying
+ * it into a plain object would strip the prototype and break stack-trace
+ * serialization — the dedicated `err` serializer scrubs AxiosError credentials
+ * instead. A WeakSet guards against circular references.
+ */
+function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactDeep(item, seen)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    // Cycle hit (the object is an ancestor of itself): return a marker, NOT the
+    // raw object — emitting the original here would bypass redaction of its
+    // sensitive keys.
+    if (seen.has(value as object)) return '[Circular]' as unknown as T;
+    seen.add(value as object);
+    const source = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(source)) {
+      if (key === 'err') {
+        // Leave the live Error for the err serializer (runs after this hook).
+        out[key] = source[key];
+      } else if (SENSITIVE_KEYS.has(key.toLowerCase())) {
+        out[key] = REDACTED;
+      } else {
+        out[key] = redactDeep(source[key], seen);
+      }
+    }
+    // Pop after walking the subtree so a legitimately-shared (non-cyclic)
+    // sibling object isn't mistaken for a cycle.
+    seen.delete(value as object);
+    return out as unknown as T;
+  }
+  return value;
+}
+
+/** True for AxiosError-shaped errors (axios sets `isAxiosError`; defensively we
+ * also treat any Error carrying a `config`/`response` pair as Axios-like). */
+function isAxiosLikeError(err: unknown): err is Error & {
+  isAxiosError?: boolean;
+  config?: Record<string, unknown>;
+  response?: Record<string, unknown>;
+} {
+  if (!(err instanceof Error)) return false;
+  const e = err as unknown as Record<string, unknown>;
+  return e.isAxiosError === true || ('config' in e && 'response' in e);
+}
+
+/**
+ * Scrub the credential-bearing internals of an AxiosError before serialization.
+ *
+ * `pino.stdSerializers.err` enumerates every own-property, which on an
+ * AxiosError copies `config.headers.Authorization`/`Cookie`, the request
+ * `config.data` body, and `response.data` (OAuth token-exchange responses carry
+ * `access_token`/`refresh_token`/`client_secret`). The request URL/method and
+ * the response status are safe and kept for diagnostics.
+ */
+function scrubAxiosError(err: Error & {
+  config?: Record<string, unknown>;
+  response?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const base = pino.stdSerializers.err(err as NodeJS.ErrnoException) as Record<string, unknown>;
+
+  // Drop the raw config/response that stdSerializers eagerly copied...
+  delete base.config;
+  delete base.response;
+
+  // ...and replace them with a safe, diagnostic-only projection.
+  const config = err.config;
+  if (config && typeof config === 'object') {
+    const safeConfig: Record<string, unknown> = {};
+    if (typeof config.url === 'string') safeConfig.url = config.url;
+    if (typeof config.method === 'string') safeConfig.method = config.method;
+    // Headers minus the credential-bearing ones, recursively redacted as a backstop.
+    if (config.headers && typeof config.headers === 'object') {
+      safeConfig.headers = redactDeep(config.headers as Record<string, unknown>);
+    }
+    // config.data is the request body — may carry client_secret/credentials. Drop it.
+    base.config = safeConfig;
+  }
+
+  const response = err.response;
+  if (response && typeof response === 'object') {
+    const safeResponse: Record<string, unknown> = {};
+    if ('status' in response) safeResponse.status = response.status;
+    if ('statusText' in response) safeResponse.statusText = response.statusText;
+    // response.data carries access_token/refresh_token on OAuth failures — scrub it.
+    if ('data' in response) safeResponse.data = redactDeep(response.data);
+    base.response = safeResponse;
+  }
+
+  return base;
+}
+
 function buildPino(options: KFLoggerOptions): PinoLogger {
   const isProd = process.env.NODE_ENV === 'production';
   const usePretty = !options.destination && (options.pretty ?? !isProd);
@@ -42,11 +177,23 @@ function buildPino(options: KFLoggerOptions): PinoLogger {
     },
     formatters: {
       level: (label: string) => ({ level: label }),
+      // Recursive credential redaction on every log object — closes the
+      // top-level / deep-nesting / inside-array gaps that `redact.paths` cannot
+      // reach (logger.md HIGH-1, MED-L2). Runs before the `err` serializer, so
+      // the `err` key is left untouched here (see redactDeep).
+      log: (obj: Record<string, unknown>) => redactDeep(obj),
     },
     serializers: {
       err: (err: NodeJS.ErrnoException) => {
-        const serialized = pino.stdSerializers.err(err);
-        if (process.env.NODE_ENV !== 'development' && serialized.stack) {
+        // AxiosError-shaped errors leak config.headers.Authorization/Cookie and
+        // response.data tokens through stdSerializers — scrub them (logger.md HIGH-2).
+        const serialized = isAxiosLikeError(err)
+          ? scrubAxiosError(err)
+          : (pino.stdSerializers.err(err) as Record<string, unknown>);
+        if (
+          process.env.NODE_ENV !== 'development' &&
+          typeof serialized.stack === 'string'
+        ) {
           serialized.stack = serialized.stack.slice(0, 5000);
         }
         return serialized;
