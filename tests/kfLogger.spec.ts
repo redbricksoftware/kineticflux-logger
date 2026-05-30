@@ -4,9 +4,24 @@ import { join } from 'path';
 import { KFLogger } from '../src/kfLogger';
 import { KFLoggerMock } from '../src/kfLogger.mock';
 
+/** A parsed pino JSON log line. The shape is dynamic JSON, so specs read it
+ *  through `field()` (which returns `unknown`) rather than via `any`. */
+type LogLine = Record<string, unknown>;
+
+/** Walks a path into a parsed JSON log line for assertions, returning the leaf
+ *  as `unknown` (callers assert on it directly). Safe on missing segments. */
+function field(line: unknown, ...path: Array<string | number>): unknown {
+  let cur: unknown = line;
+  for (const key of path) {
+    if (cur === null || typeof cur !== 'object') return undefined;
+    cur = (cur as Record<string | number, unknown>)[key];
+  }
+  return cur;
+}
+
 /** Captures pino JSON lines into a parseable array. */
-function makeTestDest(): { dest: Writable; lines: () => Record<string, unknown>[] } {
-  const raw: Record<string, unknown>[] = [];
+function makeTestDest(): { dest: Writable; lines: () => LogLine[] } {
+  const raw: LogLine[] = [];
   const dest = new Writable({
     write(chunk: Buffer, _enc: string, done: () => void) {
       const text = chunk.toString().trim();
@@ -40,7 +55,7 @@ describe('KFLogger', () => {
 
       expect(lines()).toHaveLength(1);
       expect(lines()[0]).toMatchObject({ service: 'test-svc', msg: 'hello world' });
-      expect((lines()[0] as any).level).toBe('info');
+      expect(field(lines()[0], 'level')).toBe('info');
     });
 
     it('info() is an alias for log()', async () => {
@@ -52,8 +67,8 @@ describe('KFLogger', () => {
       await flush();
 
       expect(lines()).toHaveLength(2);
-      expect((lines()[0] as any).level).toBe('info');
-      expect((lines()[1] as any).level).toBe('info');
+      expect(field(lines()[0], 'level')).toBe('info');
+      expect(field(lines()[1], 'level')).toBe('info');
     });
 
     it('warn() writes a warn-level line', async () => {
@@ -63,7 +78,7 @@ describe('KFLogger', () => {
       logger.warn('something fishy');
       await flush();
 
-      expect((lines()[0] as any).level).toBe('warn');
+      expect(field(lines()[0], 'level')).toBe('warn');
       expect(lines()[0]).toMatchObject({ msg: 'something fishy' });
     });
 
@@ -74,7 +89,7 @@ describe('KFLogger', () => {
       logger.debug('trace info');
       await flush();
 
-      expect((lines()[0] as any).level).toBe('debug');
+      expect(field(lines()[0], 'level')).toBe('debug');
     });
 
     it('verbose() maps to trace level', async () => {
@@ -84,7 +99,7 @@ describe('KFLogger', () => {
       logger.verbose('very verbose');
       await flush();
 
-      expect((lines()[0] as any).level).toBe('trace');
+      expect(field(lines()[0], 'level')).toBe('trace');
     });
 
     it('fatal() writes a fatal-level line', async () => {
@@ -94,7 +109,7 @@ describe('KFLogger', () => {
       logger.fatal('system down');
       await flush();
 
-      expect((lines()[0] as any).level).toBe('fatal');
+      expect(field(lines()[0], 'level')).toBe('fatal');
     });
   });
 
@@ -178,9 +193,9 @@ describe('KFLogger', () => {
       await flush();
 
       expect(lines()[0]).toMatchObject({ msg: 'vault failed' });
-      expect((lines()[0] as any).err).toBeDefined();
-      expect((lines()[0] as any).err.message).toBe('connection refused');
-      expect(typeof (lines()[0] as any).err.stack).toBe('string');
+      expect(field(lines()[0], 'err')).toBeDefined();
+      expect(field(lines()[0], 'err', 'message')).toBe('connection refused');
+      expect(typeof field(lines()[0], 'err', 'stack')).toBe('string');
     });
 
     it('Error + LogContext together', async () => {
@@ -192,7 +207,7 @@ describe('KFLogger', () => {
       await flush();
 
       expect(lines()[0]).toMatchObject({ msg: 'request failed', orgId: 'org-456' });
-      expect((lines()[0] as any).err.message).toBe('timeout');
+      expect(field(lines()[0], 'err', 'message')).toBe('timeout');
     });
 
     it('LogContext with err key is also serialized', async () => {
@@ -203,7 +218,7 @@ describe('KFLogger', () => {
       logger.error('write failed', { err, orgId: 'org-789' });
       await flush();
 
-      expect((lines()[0] as any).err.message).toBe('disk full');
+      expect(field(lines()[0], 'err', 'message')).toBe('disk full');
       expect(lines()[0]).toMatchObject({ orgId: 'org-789' });
     });
 
@@ -215,7 +230,7 @@ describe('KFLogger', () => {
       await flush();
 
       expect(lines()[0]).toMatchObject({ msg: 'something broke' });
-      expect((lines()[0] as any).stack).toContain('Error: something broke');
+      expect(field(lines()[0], 'stack')).toContain('Error: something broke');
     });
   });
 
@@ -254,7 +269,7 @@ describe('KFLogger', () => {
       await flush();
 
       expect(lines()).toHaveLength(1);
-      expect((lines()[0] as any).level).toBe('trace');
+      expect(field(lines()[0], 'level')).toBe('trace');
     });
   });
 
@@ -284,8 +299,8 @@ describe('KFLogger', () => {
       await flush();
 
       expect(lines()).toHaveLength(2);
-      expect((lines()[0] as any).correlationId).toBe('req-xyz');
-      expect((lines()[1] as any).correlationId).toBeUndefined();
+      expect(field(lines()[0], 'correlationId')).toBe('req-xyz');
+      expect(field(lines()[1], 'correlationId')).toBeUndefined();
     });
   });
 });
@@ -347,8 +362,8 @@ describe('KFLoggerMock', () => {
 });
 
 describe('KFLogger redaction (HIGH-1)', () => {
-  function capture(): { logger: KFLogger; lines: () => any[] } {
-    const out: any[] = [];
+  function capture(): { logger: KFLogger; lines: () => LogLine[] } {
+    const out: LogLine[] = [];
     const destination = new Writable({
       write(chunk: Buffer, _enc: string, cb: () => void) {
         const text = chunk.toString().trim();
@@ -379,7 +394,7 @@ describe('KFLogger redaction (HIGH-1)', () => {
       const { logger, lines } = capture();
       logger.log('msg', { creds: { [k]: 'super-secret-value' } });
       await flushAsync();
-      expect(lines()[0].creds[k]).toBe('[REDACTED]');
+      expect(field(lines()[0], 'creds', k)).toBe('[REDACTED]');
       expect(JSON.stringify(lines()[0])).not.toContain('super-secret-value');
     });
   });
@@ -388,18 +403,18 @@ describe('KFLogger redaction (HIGH-1)', () => {
     const { logger, lines } = capture();
     logger.log('req', { req: { headers: { authorization: 'Bearer leak', cookie: 'kf_refresh=leak' } } });
     await flushAsync();
-    expect(lines()[0].req.headers.authorization).toBe('[REDACTED]');
-    expect(lines()[0].req.headers.cookie).toBe('[REDACTED]');
+    expect(field(lines()[0], 'req', 'headers', 'authorization')).toBe('[REDACTED]');
+    expect(field(lines()[0], 'req', 'headers', 'cookie')).toBe('[REDACTED]');
     expect(JSON.stringify(lines()[0])).not.toContain('leak');
   });
 });
 
 describe('stack-trace cap (LOW-2)', () => {
-  function logBigError(nodeEnv: string): any {
+  function logBigError(nodeEnv: string): LogLine {
     const prev = process.env.NODE_ENV;
     process.env.NODE_ENV = nodeEnv;
     try {
-      const lines: any[] = [];
+      const lines: LogLine[] = [];
       const destination = new Writable({
         write(c: Buffer, _e: string, cb: () => void) {
           const t = c.toString().trim();
@@ -423,10 +438,10 @@ describe('stack-trace cap (LOW-2)', () => {
   }
 
   it('caps stack at 5000 chars in staging', () => {
-    expect(logBigError('staging').err.stack.length).toBeLessThanOrEqual(5000);
+    expect((field(logBigError('staging'), 'err', 'stack') as string).length).toBeLessThanOrEqual(5000);
   });
   it('does not cap in development', () => {
-    expect(logBigError('development').err.stack.length).toBeGreaterThan(5000);
+    expect((field(logBigError('development'), 'err', 'stack') as string).length).toBeGreaterThan(5000);
   });
 });
 
@@ -443,20 +458,17 @@ describe('pino-pretty dependency placement (LOW-1)', () => {
 describe('mock is not on the production barrel (MEDIUM-2)', () => {
   it('root barrel does not export KFLoggerMock', async () => {
     const barrel = await import('../src/index');
-    expect((barrel as any).KFLoggerMock).toBeUndefined();
+    expect((barrel as Record<string, unknown>).KFLoggerMock).toBeUndefined();
   });
   it('testing subpath exports KFLoggerMock', async () => {
     const testing = await import('../src/testing/index');
-    expect(typeof (testing as any).KFLoggerMock).toBe('function');
+    expect(typeof (testing as Record<string, unknown>).KFLoggerMock).toBe('function');
   });
 });
 
 // ─── S8: deep/recursive redaction + AxiosError scrub (logger.md HIGH-1, HIGH-2) ──
-// Parsed JSON log lines have an arbitrary nested shape; assertions drill into
-// `line.a.b.authorization`, so the value type is intentionally loose (matches the
-// established `as any` access pattern used throughout the specs above).
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type LogLine = Record<string, any>;
+// Parsed JSON log lines have an arbitrary nested shape; specs drill into them via
+// the type-safe `field()` accessor (returns `unknown`) — no `any`.
 
 function captureLogger(): { logger: KFLogger; lines: () => LogLine[] } {
   const out: LogLine[] = [];
@@ -498,7 +510,7 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
       // KFLogger public arg order is (msg, meta) — meta is merged at the log root.
       logger.log('top-level cred', { [k]: 'SUPERSECRET' });
       await flushAsync();
-      expect(lines()[0][k]).toBe('[REDACTED]');
+      expect(field(lines()[0], k)).toBe('[REDACTED]');
       expect(JSON.stringify(lines()[0])).not.toContain('SUPERSECRET');
     });
   });
@@ -507,7 +519,7 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
     const { logger, lines } = capture();
     logger.log('deep cred', { a: { b: { authorization: 'Bearer DEEP-SECRET' } } });
     await flushAsync();
-    expect(lines()[0].a.b.authorization).toBe('[REDACTED]');
+    expect(field(lines()[0], 'a', 'b', 'authorization')).toBe('[REDACTED]');
     expect(JSON.stringify(lines()[0])).not.toContain('DEEP-SECRET');
   });
 
@@ -515,8 +527,8 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
     const { logger, lines } = capture();
     logger.log('array creds', { items: [{ token: 'ARR-TOKEN' }, { secret: 'ARR-SECRET' }] });
     await flushAsync();
-    expect(lines()[0].items[0].token).toBe('[REDACTED]');
-    expect(lines()[0].items[1].secret).toBe('[REDACTED]');
+    expect(field(lines()[0], 'items', 0, 'token')).toBe('[REDACTED]');
+    expect(field(lines()[0], 'items', 1, 'secret')).toBe('[REDACTED]');
     expect(JSON.stringify(lines()[0])).not.toContain('ARR-TOKEN');
     expect(JSON.stringify(lines()[0])).not.toContain('ARR-SECRET');
   });
@@ -525,8 +537,8 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
     const { logger, lines } = capture();
     logger.log('mixed case', { nested: { ApiKey: 'CASE-SECRET', AUTHORIZATION: 'CASE-AUTH' } });
     await flushAsync();
-    expect(lines()[0].nested.ApiKey).toBe('[REDACTED]');
-    expect(lines()[0].nested.AUTHORIZATION).toBe('[REDACTED]');
+    expect(field(lines()[0], 'nested', 'ApiKey')).toBe('[REDACTED]');
+    expect(field(lines()[0], 'nested', 'AUTHORIZATION')).toBe('[REDACTED]');
     expect(JSON.stringify(lines()[0])).not.toContain('CASE-SECRET');
     expect(JSON.stringify(lines()[0])).not.toContain('CASE-AUTH');
   });
@@ -541,12 +553,12 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
     });
     await flushAsync();
     const line = lines()[0];
-    expect(line.orgId).toBe('org-123');
-    expect(line.flowId).toBe('flow-abc');
-    expect(line.nested.userId).toBe('u-9');
-    expect(line.nested.token).toBe('[REDACTED]');
-    expect(line.count).toBe(42);
-    expect(line.msg).toBe('partial redact');
+    expect(field(line, 'orgId')).toBe('org-123');
+    expect(field(line, 'flowId')).toBe('flow-abc');
+    expect(field(line, 'nested', 'userId')).toBe('u-9');
+    expect(field(line, 'nested', 'token')).toBe('[REDACTED]');
+    expect(field(line, 'count')).toBe(42);
+    expect(field(line, 'msg')).toBe('partial redact');
     expect(JSON.stringify(line)).not.toContain('KILL-ME');
   });
 
@@ -557,8 +569,8 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
     logger.log('circular meta', circular);
     await flushAsync();
     expect(lines()).toHaveLength(1);
-    expect(lines()[0].token).toBe('[REDACTED]');
-    expect(lines()[0].label).toBe('node');
+    expect(field(lines()[0], 'token')).toBe('[REDACTED]');
+    expect(field(lines()[0], 'label')).toBe('node');
     expect(JSON.stringify(lines()[0])).not.toContain('CIRC-SECRET');
   });
 
@@ -566,7 +578,7 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
     const { logger, lines } = capture();
     logger.log('one level', { creds: { token: 'ONE-LEVEL-SECRET' } });
     await flushAsync();
-    expect(lines()[0].creds.token).toBe('[REDACTED]');
+    expect(field(lines()[0], 'creds', 'token')).toBe('[REDACTED]');
     expect(JSON.stringify(lines()[0])).not.toContain('ONE-LEVEL-SECRET');
   });
 });
@@ -605,12 +617,10 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     const serialized = JSON.stringify(lines()[0]);
     expect(serialized).not.toContain('SECRET-BEARER');
     expect(serialized).not.toContain('SECRET-COOKIE');
-    // Header object, if present, must not carry the live values.
-    const headers = lines()[0].err?.config?.headers;
-    if (headers) {
-      expect(headers.Authorization).not.toBe('Bearer SECRET-BEARER');
-      expect(headers.Cookie).not.toBe('sid=SECRET-COOKIE');
-    }
+    // Header object, if present, must not carry the live values (field() returns
+    // undefined when the headers were dropped entirely, which also passes).
+    expect(field(lines()[0], 'err', 'config', 'headers', 'Authorization')).not.toBe('Bearer SECRET-BEARER');
+    expect(field(lines()[0], 'err', 'config', 'headers', 'Cookie')).not.toBe('sid=SECRET-COOKIE');
   });
 
   it('scrubs tokens out of response.data on an AxiosError', async () => {
@@ -627,10 +637,9 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     const { logger, lines } = capture();
     logger.error('vendor oauth failed', makeAxiosError());
     await flushAsync();
-    const err = lines()[0].err;
-    expect(lines()[0].msg).toBe('vendor oauth failed');
-    expect(err.message).toBe('Request failed with status code 401');
-    expect(typeof err.stack).toBe('string');
+    expect(field(lines()[0], 'msg')).toBe('vendor oauth failed');
+    expect(field(lines()[0], 'err', 'message')).toBe('Request failed with status code 401');
+    expect(typeof field(lines()[0], 'err', 'stack')).toBe('string');
     // The request URL is safe to log; the response status is a useful diagnostic.
     const serialized = JSON.stringify(lines()[0]);
     expect(serialized).toContain('https://api.vendor.com/oauth/token');
@@ -641,7 +650,7 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     const { logger, lines } = capture();
     logger.error('plain failure', new Error('connection refused'));
     await flushAsync();
-    expect(lines()[0].err.message).toBe('connection refused');
-    expect(typeof lines()[0].err.stack).toBe('string');
+    expect(field(lines()[0], 'err', 'message')).toBe('connection refused');
+    expect(typeof field(lines()[0], 'err', 'stack')).toBe('string');
   });
 });
