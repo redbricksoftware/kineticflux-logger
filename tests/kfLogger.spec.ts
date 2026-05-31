@@ -1,6 +1,6 @@
-import { Writable } from 'stream';
-import { readFileSync } from 'fs';
-import { join } from 'path';
+import { Writable } from 'node:stream';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { KFLogger } from '../src/kfLogger';
 import { KFLoggerMock } from '../src/kfLogger.mock';
 
