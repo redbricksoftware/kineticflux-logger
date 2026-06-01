@@ -7,7 +7,13 @@ export interface KFLoggerOptions {
   service: string;
   /** Minimum log level. Defaults to 'debug' in dev, 'info' in production. */
   level?: LogLevelENUM;
-  /** Use pino-pretty for human-readable output. Defaults to true when NODE_ENV !== 'production'. */
+  /**
+   * Use pino-pretty for human-readable output. Defaults to true only in local
+   * dev — i.e. when NODE_ENV is neither 'production' nor 'test' and no jest
+   * worker is active. The pretty transport is a worker thread that can't be
+   * resolved under a jest ESM sandbox, so it must stay off in tests; set this
+   * explicitly to override the default in either direction.
+   */
   pretty?: boolean;
   /**
    * Custom destination stream. When provided, pino writes raw JSON to this stream

@@ -148,9 +148,34 @@ function scrubAxiosError(err: Error & {
   return base;
 }
 
+/**
+ * Decide whether to attach the pino-pretty transport.
+ *
+ * Pretty output is a local-dev convenience only. It uses a pino worker-thread
+ * transport, which (a) is pure overhead in production and (b) cannot be resolved
+ * under a jest ESM VM sandbox — constructing a logger with pretty enabled there
+ * throws `unable to determine transport target for "pino-pretty"`, failing every
+ * spec that boots a real provider graph. So the default is OFF in both
+ * production AND any test run (NODE_ENV==='test', or a jest worker is active).
+ * An explicit `pretty` option always wins, and a custom `destination` stream
+ * disables pretty regardless (pino cannot pipe a transport to an arbitrary
+ * stream).
+ *
+ * Exported for direct unit testing of the decision — the worker transport itself
+ * cannot be exercised under a consumer's ESM sandbox, so the decision is the
+ * thing tests must lock in.
+ */
+export function shouldUsePretty(options: Pick<KFLoggerOptions, 'destination' | 'pretty'>): boolean {
+  if (options.destination) return false;
+  if (options.pretty !== undefined) return options.pretty;
+  const env = process.env.NODE_ENV;
+  const inTest = env === 'test' || process.env.JEST_WORKER_ID !== undefined;
+  return env !== 'production' && !inTest;
+}
+
 function buildPino(options: KFLoggerOptions): PinoLogger {
   const isProd = process.env.NODE_ENV === 'production';
-  const usePretty = !options.destination && (options.pretty ?? !isProd);
+  const usePretty = shouldUsePretty(options);
   const level: LogLevelENUM = options.level ?? (isProd ? 'info' : 'debug');
 
   const pinoOptions: LoggerOptions = {

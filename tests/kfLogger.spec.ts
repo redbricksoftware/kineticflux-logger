@@ -1,7 +1,7 @@
 import { Writable } from 'node:stream';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { KFLogger } from '../src/kfLogger';
+import { KFLogger, shouldUsePretty } from '../src/kfLogger';
 import { KFLoggerMock } from '../src/kfLogger.mock';
 
 /** A parsed pino JSON log line. The shape is dynamic JSON, so specs read it
@@ -442,6 +442,67 @@ describe('stack-trace cap (LOW-2)', () => {
   });
   it('does not cap in development', () => {
     expect((field(logBigError('development'), 'err', 'stack') as string).length).toBeGreaterThan(5000);
+  });
+});
+
+describe('shouldUsePretty — pretty defaults OFF under test/prod, ON only in local dev', () => {
+  // The pino-pretty transport is a worker thread that can't be resolved under a
+  // jest ESM sandbox; defaulting it on in tests broke every consumer spec that
+  // boots a real provider graph. This locks the decision so it can't regress.
+  const realEnv = process.env.NODE_ENV;
+  const realWorker = process.env.JEST_WORKER_ID;
+
+  function setEnv(nodeEnv: string | undefined, jestWorker: string | undefined): void {
+    if (nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = nodeEnv;
+    if (jestWorker === undefined) delete process.env.JEST_WORKER_ID;
+    else process.env.JEST_WORKER_ID = jestWorker;
+  }
+
+  afterEach(() => {
+    setEnv(realEnv, realWorker);
+  });
+
+  it('defaults OFF when NODE_ENV=test', () => {
+    setEnv('test', undefined);
+    expect(shouldUsePretty({})).toBe(false);
+  });
+
+  it('defaults OFF when a jest worker is active (NODE_ENV unset)', () => {
+    setEnv(undefined, '1');
+    expect(shouldUsePretty({})).toBe(false);
+  });
+
+  it('defaults OFF in production', () => {
+    setEnv('production', undefined);
+    expect(shouldUsePretty({})).toBe(false);
+  });
+
+  it('defaults ON in local dev (NODE_ENV unset, no jest worker)', () => {
+    setEnv(undefined, undefined);
+    expect(shouldUsePretty({})).toBe(true);
+  });
+
+  it('explicit pretty:true wins even under test', () => {
+    setEnv('test', '1');
+    expect(shouldUsePretty({ pretty: true })).toBe(true);
+  });
+
+  it('explicit pretty:false wins even in local dev', () => {
+    setEnv(undefined, undefined);
+    expect(shouldUsePretty({ pretty: false })).toBe(false);
+  });
+
+  it('a custom destination disables pretty regardless of env or explicit pretty:true', () => {
+    setEnv(undefined, undefined);
+    const dest = new Writable({ write: (_c, _e, cb: () => void) => cb() });
+    expect(shouldUsePretty({ destination: dest })).toBe(false);
+    expect(shouldUsePretty({ destination: dest, pretty: true })).toBe(false);
+  });
+
+  it('constructing a KFLogger with no options under a jest worker does not throw (no worker transport)', () => {
+    setEnv('test', '1');
+    expect(() => new KFLogger({ service: 'pretty-default-test' })).not.toThrow();
   });
 });
 
