@@ -1,12 +1,12 @@
 import type { Writable } from 'node:stream';
 
-export type LogLevelENUM = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
+export type KFLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
 
 export interface KFLoggerOptions {
   /** Which service is logging — appears as the 'service' field on every line. */
   service: string;
   /** Minimum log level. Defaults to 'debug' in dev, 'info' in production. */
-  level?: LogLevelENUM;
+  level?: KFLogLevel;
   /**
    * Use pino-pretty for human-readable output. Defaults to true only in local
    * dev — i.e. when NODE_ENV is neither 'production' nor 'test' and no jest

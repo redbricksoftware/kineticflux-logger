@@ -1,9 +1,9 @@
 import pino from 'pino';
 import type { Logger as PinoLogger, LoggerOptions } from 'pino';
 import type { LoggerService, LogLevel } from '@nestjs/common';
-import type { KFLoggerOptions, LogContext, LogLevelENUM } from './types.js';
+import type { KFLoggerOptions, LogContext, KFLogLevel } from './types.js';
 
-const NESTJS_TO_PINO: Record<string, LogLevelENUM> = {
+const NESTJS_TO_PINO: Record<string, KFLogLevel> = {
   log: 'info',
   verbose: 'trace',
   debug: 'debug',
@@ -12,7 +12,7 @@ const NESTJS_TO_PINO: Record<string, LogLevelENUM> = {
   fatal: 'fatal',
 };
 
-const LEVEL_ORDER: LogLevelENUM[] = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'];
+const LEVEL_ORDER: KFLogLevel[] = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'];
 
 const REDACTED = '[REDACTED]';
 
@@ -202,7 +202,7 @@ export function shouldUsePretty(options: Pick<KFLoggerOptions, 'destination' | '
 function buildPino(options: KFLoggerOptions): PinoLogger {
   const isProd = process.env.NODE_ENV === 'production';
   const usePretty = shouldUsePretty(options);
-  const level: LogLevelENUM = options.level ?? (isProd ? 'info' : 'debug');
+  const level: KFLogLevel = options.level ?? (isProd ? 'info' : 'debug');
 
   const pinoOptions: LoggerOptions = {
     level,
@@ -366,7 +366,7 @@ export class KFLogger implements LoggerService {
    * The minimum (most verbose) enabled level wins.
    */
   setLogLevels(levels: LogLevel[]): void {
-    const pinoLevels = levels.map(l => NESTJS_TO_PINO[l]).filter(Boolean) as LogLevelENUM[];
+    const pinoLevels = levels.map(l => NESTJS_TO_PINO[l]).filter(Boolean) as KFLogLevel[];
     const minLevel = LEVEL_ORDER.find(l => pinoLevels.includes(l)) ?? 'info';
     this._pino.level = minLevel;
   }
