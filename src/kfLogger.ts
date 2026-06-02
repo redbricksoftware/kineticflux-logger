@@ -183,10 +183,11 @@ function buildPino(options: KFLoggerOptions): PinoLogger {
     base: { service: options.service },
     formatters: {
       level: (label: string) => ({ level: label }),
-      // Recursive credential redaction on every log object — closes the
-      // top-level / deep-nesting / inside-array gaps that `redact.paths` cannot
-      // reach (logger.md HIGH-1, MED-L2). Runs before the `err` serializer, so
-      // the `err` key is left untouched here (see redactDeep).
+      // Recursive credential redaction on every log object — censors
+      // credential-shaped keys at the top level, at arbitrary nesting depth, and
+      // inside arrays (logger.md HIGH-1, MED-L2). This is the single redaction
+      // source of truth. Runs before the `err` serializer, so the `err` key is
+      // left untouched here (see redactDeep).
       log: (obj: Record<string, unknown>) => redactDeep(obj),
     },
     serializers: {
