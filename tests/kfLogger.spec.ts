@@ -385,6 +385,13 @@ describe('KFLoggerMock', () => {
     mock.fatal('fatal msg');
     expect(mock.calls[0]).toMatchObject({ level: 'fatal', message: 'fatal msg' });
   });
+
+  it('exposes a service field and records string context', () => {
+    const mock = new KFLoggerMock('svc-under-test');
+    expect(mock.service).toBe('svc-under-test');
+    mock.warn('low mem', 'MemoryService');
+    expect(mock.calls[0]).toMatchObject({ level: 'warn', message: 'low mem', context: 'MemoryService' });
+  });
 });
 
 describe('KFLogger redaction (HIGH-1)', () => {

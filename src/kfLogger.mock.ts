@@ -3,6 +3,7 @@ import type { LoggerService } from '@nestjs/common';
 export interface MockLogCall {
   level: string;
   message: string;
+  context?: string;
   meta?: unknown;
 }
 
@@ -12,34 +13,30 @@ export interface MockLogCall {
  */
 export class KFLoggerMock implements LoggerService {
   readonly calls: MockLogCall[] = [];
+  readonly service: string;
 
-  log(message: string, meta?: unknown): void {
-    this.calls.push({ level: 'info', message, meta });
+  constructor(service = 'mock') {
+    this.service = service;
   }
 
-  info(message: string, meta?: unknown): void {
-    this.calls.push({ level: 'info', message, meta });
+  private record(level: string, message: string, contextOrMeta?: unknown): void {
+    if (typeof contextOrMeta === 'string') this.calls.push({ level, message, context: contextOrMeta });
+    else this.calls.push({ level, message, meta: contextOrMeta });
   }
 
-  warn(message: string, meta?: unknown): void {
-    this.calls.push({ level: 'warn', message, meta });
-  }
+  log(message: string, contextOrMeta?: unknown): void { this.record('info', message, contextOrMeta); }
 
-  error(message: string, meta?: unknown): void {
-    this.calls.push({ level: 'error', message, meta });
-  }
+  info(message: string, contextOrMeta?: unknown): void { this.record('info', message, contextOrMeta); }
 
-  debug(message: string, meta?: unknown): void {
-    this.calls.push({ level: 'debug', message, meta });
-  }
+  warn(message: string, contextOrMeta?: unknown): void { this.record('warn', message, contextOrMeta); }
 
-  verbose(message: string, meta?: unknown): void {
-    this.calls.push({ level: 'verbose', message, meta });
-  }
+  error(message: string, contextOrMeta?: unknown): void { this.record('error', message, contextOrMeta); }
 
-  fatal(message: string, meta?: unknown): void {
-    this.calls.push({ level: 'fatal', message, meta });
-  }
+  debug(message: string, contextOrMeta?: unknown): void { this.record('debug', message, contextOrMeta); }
+
+  verbose(message: string, contextOrMeta?: unknown): void { this.record('verbose', message, contextOrMeta); }
+
+  fatal(message: string, contextOrMeta?: unknown): void { this.record('fatal', message, contextOrMeta); }
 
   /** Returns itself — child context is intentionally not modelled in tests. */
   child(_?: unknown): this {
