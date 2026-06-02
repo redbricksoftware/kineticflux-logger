@@ -16,9 +16,9 @@ env:
   npm_config_fetch_retry_maxtimeout: '120000'
   npm_config_fetch_timeout: '600000'
 
-# Fast, infra-free package — typecheck + build + the jest suite run on every push.
-# LINT is not gated yet (shared @kineticflux/eslint-config keeps no-unsafe-* at error;
-# burndown pending). `[skip ci]` in a commit message skips this gate.
+# Fast, infra-free package — typecheck (src + tests) + lint + build + jest on every push.
+# typecheck covers both tsconfig.json (src) and tsconfig.test.json (tests).
+# Lint is gated via @kineticflux/eslint-config/lib preset. `[skip ci]` skips this gate.
 jobs:
   check:
     name: typecheck · build · test
@@ -45,5 +45,6 @@ jobs:
           done
           echo "::error::npm ci failed after 3 attempts"; exit 1
       - run: npm run typecheck
+      - run: npm run lint
       - run: npm run build
       - run: npm test
