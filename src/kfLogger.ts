@@ -272,10 +272,10 @@ export class KFLogger implements LoggerService {
 
   /** Internal factory used by child() to bind a pre-built pino instance. */
   private static _fromPino(service: string, pinoInstance: PinoLogger): KFLogger {
-    const inst = Object.create(KFLogger.prototype) as KFLogger;
-    (inst as unknown as { service: string })['service'] = service;
-    (inst as unknown as { _pino: PinoLogger })['_pino'] = pinoInstance;
-    return inst;
+    const inst = Object.create(KFLogger.prototype) as { service: string; _pino: PinoLogger };
+    inst.service = service;
+    inst._pino = pinoInstance;
+    return inst as unknown as KFLogger;
   }
 
   // ─── helpers ────────────────────────────────────────────────────────────────

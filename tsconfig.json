@@ -6,7 +6,6 @@
     "resolvePackageJsonExports": true,
     "ignoreDeprecations": "6.0",
     "strict": true,
-    "strictPropertyInitialization": false,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "declaration": true,
