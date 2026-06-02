@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { KFLogger, shouldUsePretty } from '../src/kfLogger.js';
 import { KFLoggerMock } from '../src/kfLogger.mock.js';
+import { KFLoggerModule } from '../src/kfLogger.module.js';
+import { createLogger } from '../src/createLogger.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -799,5 +801,23 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     await flushAsync();
     expect(JSON.stringify(lines()[0])).not.toContain('STR-LEAK');
     expect(field(lines()[0], 'err', 'response', 'status')).toBe(401);
+  });
+});
+
+describe('factory + module (L7)', () => {
+  it('createLogger returns a KFLogger', () => {
+    expect(createLogger({ service: 'x' })).toBeInstanceOf(KFLogger);
+  });
+  it('forRoot registers a global KFLogger provider via useValue', () => {
+    const mod = KFLoggerModule.forRoot({ service: 'svc' });
+    expect(mod.global).toBe(true);
+    expect(mod.exports).toContain(KFLogger);
+    const provider = mod.providers?.find(
+      (p): p is { provide: unknown; useValue: unknown } =>
+        typeof p === 'object' && p !== null && 'provide' in p &&
+        (p as { provide: unknown }).provide === KFLogger,
+    );
+    expect(provider).toBeDefined();
+    expect(provider!.useValue).toBeInstanceOf(KFLogger);
   });
 });
