@@ -302,6 +302,19 @@ describe('KFLogger', () => {
       expect(field(lines()[0], 'correlationId')).toBe('req-xyz');
       expect(field(lines()[1], 'correlationId')).toBeUndefined();
     });
+
+    it('redacts a secret bound into the child context (no cleartext leak) — HIGH-2', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+      const child = logger.child({ correlationId: 'req-1', apiKey: 'CHILD-SECRET', token: 'CHILD-TOK' });
+      child.info('inside child');
+      await flush();
+      expect(field(lines()[0], 'correlationId')).toBe('req-1'); // non-secret preserved
+      expect(field(lines()[0], 'apiKey')).toBe('[REDACTED]');
+      expect(field(lines()[0], 'token')).toBe('[REDACTED]');
+      expect(JSON.stringify(lines()[0])).not.toContain('CHILD-SECRET');
+      expect(JSON.stringify(lines()[0])).not.toContain('CHILD-TOK');
+    });
   });
 });
 

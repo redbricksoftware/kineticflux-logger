@@ -341,7 +341,11 @@ export class KFLogger implements LoggerService {
    * Useful for per-request loggers: `const reqLog = logger.child({ correlationId, orgId })`.
    */
   child(boundContext: LogContext): KFLogger {
-    return KFLogger._fromPino(this.service, this._pino.child(boundContext as Record<string, unknown>));
+    // Redact the bound context BEFORE pino freezes it: pino serializes child
+    // bindings at creation time, ahead of the formatters.log hook, so an
+    // un-redacted secret here would leak in cleartext on every line. (HIGH-2)
+    const safe = redactDeep(boundContext as Record<string, unknown>);
+    return KFLogger._fromPino(this.service, this._pino.child(safe));
   }
 
   /**
