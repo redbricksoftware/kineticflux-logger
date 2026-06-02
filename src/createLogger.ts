@@ -1,5 +1,5 @@
-import { KFLogger } from './kfLogger';
-import type { KFLoggerOptions } from './types';
+import { KFLogger } from './kfLogger.js';
+import type { KFLoggerOptions } from './types.js';
 
 /**
  * Standalone factory — creates a KFLogger without requiring NestJS DI.

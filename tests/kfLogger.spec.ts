@@ -1,8 +1,11 @@
 import { Writable } from 'node:stream';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { KFLogger, shouldUsePretty } from '../src/kfLogger';
-import { KFLoggerMock } from '../src/kfLogger.mock';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { KFLogger, shouldUsePretty } from '../src/kfLogger.js';
+import { KFLoggerMock } from '../src/kfLogger.mock.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /** A parsed pino JSON log line. The shape is dynamic JSON, so specs read it
  *  through `field()` (which returns `unknown`) rather than via `any`. */

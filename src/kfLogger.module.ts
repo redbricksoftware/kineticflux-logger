@@ -1,6 +1,7 @@
-import { DynamicModule, Module } from '@nestjs/common';
-import { KFLogger } from './kfLogger';
-import type { KFLoggerOptions } from './types';
+import { Module } from '@nestjs/common';
+import type { DynamicModule } from '@nestjs/common';
+import { KFLogger } from './kfLogger.js';
+import type { KFLoggerOptions } from './types.js';
 
 @Module({})
 export class KFLoggerModule {

@@ -1,6 +1,7 @@
-import pino, { Logger as PinoLogger, LoggerOptions } from 'pino';
+import pino from 'pino';
+import type { Logger as PinoLogger, LoggerOptions } from 'pino';
 import type { LoggerService, LogLevel } from '@nestjs/common';
-import type { KFLoggerOptions, LogContext, LogLevelENUM } from './types';
+import type { KFLoggerOptions, LogContext, LogLevelENUM } from './types.js';
 
 const NESTJS_TO_PINO: Record<string, LogLevelENUM> = {
   log: 'info',
