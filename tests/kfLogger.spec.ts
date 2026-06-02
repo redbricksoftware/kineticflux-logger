@@ -386,7 +386,7 @@ describe('KFLogger redaction (HIGH-1)', () => {
 
   const topLevelKeys = [
     'password', 'secret', 'apiKey', 'sessionToken', 'registrationToken',
-    'token', 'accessToken', 'refreshToken', 'clientSecret', 'authorization', 'key',
+    'token', 'accessToken', 'refreshToken', 'clientSecret', 'authorization',
   ];
 
   topLevelKeys.forEach((k) => {
@@ -406,6 +406,17 @@ describe('KFLogger redaction (HIGH-1)', () => {
     expect(field(lines()[0], 'req', 'headers', 'authorization')).toBe('[REDACTED]');
     expect(field(lines()[0], 'req', 'headers', 'cookie')).toBe('[REDACTED]');
     expect(JSON.stringify(lines()[0])).not.toContain('leak');
+  });
+
+  // bare `key` is intentionally NOT redacted: it is too generic (cache key,
+  // map key, idempotency key). Specific secret-shaped keys (apiKey, privateKey,
+  // clientSecret, signingSecret) ARE deep-redacted. See remediation M1.
+  it('does NOT redact a generic bare `key` field (single-source SENSITIVE_KEYS)', async () => {
+    const { logger, lines } = capture();
+    logger.log('generic key', { cacheKey: 'visible', nested: { key: 'also-visible' } });
+    await flushAsync();
+    expect(field(lines()[0], 'cacheKey')).toBe('visible');
+    expect(field(lines()[0], 'nested', 'key')).toBe('also-visible');
   });
 });
 

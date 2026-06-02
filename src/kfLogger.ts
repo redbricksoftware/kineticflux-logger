@@ -181,25 +181,6 @@ function buildPino(options: KFLoggerOptions): PinoLogger {
   const pinoOptions: LoggerOptions = {
     level,
     base: { service: options.service },
-    redact: {
-      paths: [
-        'req.headers.authorization',
-        'req.headers.cookie',
-        'req.headers["set-cookie"]',
-        '*.sessionToken',
-        '*.registrationToken',
-        '*.password',
-        '*.secret',
-        '*.clientSecret',
-        '*.apiKey',
-        '*.token',
-        '*.accessToken',
-        '*.refreshToken',
-        '*.authorization',
-        '*.key',
-      ],
-      censor: '[REDACTED]',
-    },
     formatters: {
       level: (label: string) => ({ level: label }),
       // Recursive credential redaction on every log object — closes the
