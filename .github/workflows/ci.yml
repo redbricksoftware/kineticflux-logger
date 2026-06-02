@@ -21,7 +21,7 @@ env:
 # Lint is gated via @kineticflux/eslint-config/lib preset. `[skip ci]` skips this gate.
 jobs:
   check:
-    name: typecheck · build · test
+    name: typecheck · lint · build · test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
