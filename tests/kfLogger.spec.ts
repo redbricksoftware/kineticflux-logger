@@ -792,5 +792,6 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     logger.error('vendor oauth failed', e);
     await flushAsync();
     expect(JSON.stringify(lines()[0])).not.toContain('STR-LEAK');
+    expect(field(lines()[0], 'err', 'response', 'status')).toBe(401);
   });
 });

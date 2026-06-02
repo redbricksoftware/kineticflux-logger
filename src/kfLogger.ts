@@ -122,8 +122,10 @@ function isAxiosLikeError(err: unknown): err is Error & {
  * `pino.stdSerializers.err` enumerates every own-property, which on an
  * AxiosError copies `config.headers.Authorization`/`Cookie`, the request
  * `config.data` body, and `response.data` (OAuth token-exchange responses carry
- * `access_token`/`refresh_token`/`client_secret`). The request URL/method and
- * the response status are safe and kept for diagnostics.
+ * `access_token`/`refresh_token`/`client_secret`). It also copies the
+ * `request` (a ClientRequest whose `_header` carries the outgoing Authorization
+ * line), which is dropped entirely. The request URL/method and the response
+ * status are safe and kept for diagnostics.
  */
 function scrubAxiosError(err: Error & {
   config?: Record<string, unknown>;
