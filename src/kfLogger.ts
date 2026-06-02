@@ -134,6 +134,10 @@ function scrubAxiosError(err: Error & {
   // Drop the raw config/response that stdSerializers eagerly copied...
   delete base.config;
   delete base.response;
+  // stdSerializers.err also eagerly copies `request` (a ClientRequest whose
+  // `_header` can include Authorization) — drop it; the safe diagnostics live
+  // on the config/response projections below. (M2)
+  delete base.request;
 
   // ...and replace them with a safe, diagnostic-only projection.
   const config = err.config;
@@ -155,7 +159,12 @@ function scrubAxiosError(err: Error & {
     if ('status' in response) safeResponse.status = response.status;
     if ('statusText' in response) safeResponse.statusText = response.statusText;
     // response.data carries access_token/refresh_token on OAuth failures — scrub it.
-    if ('data' in response) safeResponse.data = redactDeep(response.data);
+    if ('data' in response) {
+      // A parsed object body is deep-redacted; a raw string body (non-JSON
+      // responseType) can embed tokens and can't be key-walked — drop it. (M2)
+      safeResponse.data =
+        typeof response.data === 'string' ? REDACTED : redactDeep(response.data);
+    }
     base.response = safeResponse;
   }
 

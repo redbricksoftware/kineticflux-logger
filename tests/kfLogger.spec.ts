@@ -773,4 +773,24 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     expect(field(lines()[0], 'err', 'message')).toBe('connection refused');
     expect(typeof field(lines()[0], 'err', 'stack')).toBe('string');
   });
+
+  it('drops err.request entirely (it can carry the outgoing header block)', async () => {
+    const { logger, lines } = capture();
+    const e = makeAxiosError() as Error & Record<string, unknown>;
+    e.request = { _header: 'POST /oauth/token HTTP/1.1\r\nAuthorization: Bearer REQ-SECRET\r\n' };
+    logger.error('vendor oauth failed', e);
+    await flushAsync();
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('REQ-SECRET');
+    expect(field(lines()[0], 'err', 'request')).toBeUndefined();
+  });
+
+  it('does not echo a non-JSON (string) response.data body', async () => {
+    const { logger, lines } = capture();
+    const e = makeAxiosError() as Error & Record<string, unknown>;
+    e.response = { status: 401, statusText: 'Unauthorized', data: '{"access_token":"STR-LEAK"}' };
+    logger.error('vendor oauth failed', e);
+    await flushAsync();
+    expect(JSON.stringify(lines()[0])).not.toContain('STR-LEAK');
+  });
 });
