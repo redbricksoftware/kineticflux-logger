@@ -92,7 +92,9 @@ The root barrel (`@kineticflux/logger`) re-exports `KFLoggerModule`, whose `@Mod
 | Log level | `debug` | `info` |
 | Pretty output | **ON** (pino-pretty worker thread) | **OFF** |
 | Pretty in tests | **OFF** (`NODE_ENV=test` or `JEST_WORKER_ID` set) | — |
-| Stack-trace length | Full (uncapped) | Capped at 5000 chars |
+| Stack-trace length † | Full (uncapped) | Capped at 5000 chars |
+
+† The stack-trace cap is uncapped ONLY when `NODE_ENV` is unset or `development`. Every other env — `production`, `staging`, `test`, `ci`, etc. — is capped at 5000 chars (this is intentionally stricter than the pretty/level columns, which treat any non-`production` env as dev).
 
 **Overrides:**
 - Pass `level` in options to override the level default.
