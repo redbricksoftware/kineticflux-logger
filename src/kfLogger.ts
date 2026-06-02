@@ -174,6 +174,16 @@ function scrubAxiosError(err: Error & {
   return base;
 }
 
+/** Coerce a log message to a string without collapsing objects to "[object Object]". */
+function messageToString(message: unknown): string {
+  if (typeof message === 'string') return message;
+  if (message instanceof Error) return message.message;
+  if (message !== null && typeof message === 'object') {
+    try { return JSON.stringify(message); } catch { return String(message); }
+  }
+  return String(message);
+}
+
 /**
  * Decide whether to attach the pino-pretty transport.
  *
@@ -290,7 +300,7 @@ export class KFLogger implements LoggerService {
 
   log(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
     const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.info(this._bindings(context ?? nestContext, meta), String(message));
+    this._pino.info(this._bindings(context ?? nestContext, meta), messageToString(message));
   }
 
   info(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
@@ -299,7 +309,7 @@ export class KFLogger implements LoggerService {
 
   warn(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
     const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.warn(this._bindings(context ?? nestContext, meta), String(message));
+    this._pino.warn(this._bindings(context ?? nestContext, meta), messageToString(message));
   }
 
   /**
@@ -329,23 +339,23 @@ export class KFLogger implements LoggerService {
       extra = { ...extra, ...(errorOrMeta as Record<string, unknown>) };
     }
 
-    this._pino.error(extra, String(message));
+    this._pino.error(extra, messageToString(message));
   }
 
   debug(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
     const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.debug(this._bindings(context ?? nestContext, meta), String(message));
+    this._pino.debug(this._bindings(context ?? nestContext, meta), messageToString(message));
   }
 
   /** Maps to pino's 'trace' level. */
   verbose(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
     const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.trace(this._bindings(context ?? nestContext, meta), String(message));
+    this._pino.trace(this._bindings(context ?? nestContext, meta), messageToString(message));
   }
 
   fatal(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
     const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.fatal(this._bindings(context ?? nestContext, meta), String(message));
+    this._pino.fatal(this._bindings(context ?? nestContext, meta), messageToString(message));
   }
 
   /**

@@ -116,6 +116,14 @@ describe('KFLogger', () => {
 
       expect(field(lines()[0], 'level')).toBe('fatal');
     });
+
+    it('an object message is JSON-stringified, not "[object Object]"', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+      logger.info({ code: 'E_X', n: 1 } as unknown as string);
+      await flush();
+      expect(field(lines()[0], 'msg')).toBe('{"code":"E_X","n":1}');
+    });
   });
 
   describe('string context (NestJS compatibility)', () => {
