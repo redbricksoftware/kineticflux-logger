@@ -280,6 +280,7 @@ export class KFLogger implements LoggerService {
     return { ...(meta ?? {}), ...(context ? { context } : {}) };
   }
 
+  /** NOTE: redaction is key-based on structured fields only — never put secrets in the message string. */
   // ─── LoggerService interface ─────────────────────────────────────────────────
   //
   // The optional 3rd `nestContext` arg captures the bound logger name that

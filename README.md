@@ -1,0 +1,175 @@
+# @kineticflux/logger
+
+Structured pino-backed logger for kineticflux NestJS services. Implements the NestJS `LoggerService` interface, adds deep credential redaction, and ships a silent test double.
+
+---
+
+## Install
+
+```
+npm install github:redbricksoftware/kineticflux-logger
+```
+
+> **IMPORTANT — pino-pretty peer dep.**
+> The logger keeps `pino-pretty` as its own `devDependency` only (not a runtime dep — security). Every consuming service that runs `start:dev` **must add its own `pino-pretty` devDependency**, or the process crashes at boot with:
+> ```
+> unable to determine transport target for "pino-pretty"
+> ```
+> Add to your service:
+> ```
+> npm install --save-dev pino-pretty
+> ```
+> `token-svc` and `sse-gateway` carry it; `svc` was missing it until commit `1d6c930`. Verify when adding a new consumer.
+
+---
+
+## Entry points
+
+### 1. `createLogger` — standalone factory
+
+Use in bootstrap scripts, startup assertions, or any context where NestJS DI is not available.
+
+```ts
+import { createLogger } from '@kineticflux/logger';
+
+const logger = createLogger({ service: 'svc' });
+logger.info('Server starting');
+```
+
+### 2. `KFLoggerModule.forRoot` — NestJS global provider
+
+Import once in `AppModule`. `KFLogger` is then injectable in every feature module.
+
+```ts
+// app.module.ts
+import { KFLoggerModule } from '@kineticflux/logger';
+
+@Module({
+  imports: [KFLoggerModule.forRoot({ service: 'svc' })],
+})
+export class AppModule {}
+```
+
+```ts
+// main.ts — wire as the NestJS framework logger
+const app = await NestFactory.create(AppModule, { bufferLogs: true });
+app.useLogger(app.get(KFLogger));
+```
+
+### 3. `@kineticflux/logger/testing` — silent test double
+
+`KFLoggerMock` is a `LoggerService`-compatible class that emits no console output and records every call in `mock.calls` for assertion.
+
+```ts
+import { KFLoggerMock } from '@kineticflux/logger/testing';
+
+// In a test module:
+{ provide: KFLogger, useValue: new KFLoggerMock() }
+
+// Assertions:
+expect(mock.calls[0]).toEqual({ level: 'error', message: 'oops', meta: ... });
+mock.reset(); // clear between test cases
+```
+
+---
+
+## NestJS-barrel contract (M4)
+
+The root barrel (`@kineticflux/logger`) re-exports `KFLoggerModule`, whose `@Module` decorator imports `@nestjs/common` **at runtime**. Consequently:
+
+- **Importing `@kineticflux/logger` requires `@nestjs/common` installed** in the consuming service.
+- The `optional: true` flag in `peerDependenciesMeta` means "pin your own `@nestjs/common` version" — it does NOT mean the barrel works in a Nest-free environment. There is no Nest-free entry point today.
+- Non-NestJS consumers (scripts, plain Node processes) must use `createLogger` directly and avoid importing `KFLoggerModule`.
+
+---
+
+## Defaults
+
+| Setting | Dev (`NODE_ENV` unset or `development`) | Production (`NODE_ENV=production`) |
+|---|---|---|
+| Log level | `debug` | `info` |
+| Pretty output | **ON** (pino-pretty worker thread) | **OFF** |
+| Pretty in tests | **OFF** (`NODE_ENV=test` or `JEST_WORKER_ID` set) | — |
+| Stack-trace length | Full (uncapped) | Capped at 5000 chars |
+
+**Overrides:**
+- Pass `level` in options to override the level default.
+- Pass `pretty: true/false` to override the pretty default in either direction.
+- Pass a custom `destination` stream (e.g. for test output capture) — this always disables pretty, regardless of the `pretty` flag.
+
+Pretty output is determined by `shouldUsePretty(options)`:
+1. `destination` set → `false`.
+2. `options.pretty` explicitly set → uses that value.
+3. Otherwise → `true` only when `NODE_ENV` is not `production` or `test`, AND `JEST_WORKER_ID` is unset.
+
+---
+
+## Redaction contract
+
+`KFLogger` performs deep, key-based redaction on every structured log object via a `redactDeep` formatter that runs inside pino's `formatters.log` hook. This is the single redaction source of truth.
+
+### Redacted keys
+
+The following keys are replaced with `[REDACTED]` at **any depth**, case-insensitively, inside objects and arrays — in call meta AND in `child()` bindings:
+
+```
+authorization   password        token           secret
+apiKey          api_key         cookie          set-cookie
+clientSecret    client_secret   refreshToken    refresh_token
+accessToken     access_token    signingSecret   privateKey
+sessionToken    registrationToken
+```
+
+### AxiosError scrubbing
+
+`AxiosError`-shaped errors (those carrying `isAxiosError: true` or a `config`/`response` pair) are scrubbed before serialization:
+- `config.headers` — redacted via `redactDeep`.
+- `config.data` (request body) — dropped entirely.
+- `response.data` — plain-object bodies are deep-redacted; raw string bodies are replaced with `[REDACTED]`.
+- `request` (`ClientRequest` whose `_header` carries `Authorization`) — dropped entirely.
+- `config.url`, `config.method`, `response.status`, `response.statusText` — kept for diagnostics.
+
+### Limits — what is NOT redacted
+
+**LIMIT 1 — message strings.** Redaction is key-based on structured fields only. Secrets embedded in the message string are **never scrubbed**:
+
+```ts
+// BAD — token appears in cleartext in the log output
+logger.error(`OAuth failed, token=${accessToken}`);
+
+// GOOD — token is in a structured field and gets redacted
+logger.error('OAuth failed', { accessToken });
+```
+
+**LIMIT 2 — class instances.** `redactDeep` only walks plain objects (`Object.prototype` or null prototype) and arrays. A class instance — `Date`, `Buffer`, a raw TypeORM entity, a Node `IncomingMessage` — is passed through to pino **untouched**. A sensitive own-field embedded in a class instance (e.g. a TypeORM entity row with a `token` or `apiKey` column) is **NOT redacted**.
+
+```ts
+// BAD — entity is a class instance; its `apiKey` field passes through unredacted
+logger.info('Loaded connector', { entity: rawTypeOrmEntity });
+
+// GOOD — extract only the safe fields you need
+logger.info('Loaded connector', { connectorId: entity.id, vendor: entity.vendor });
+```
+
+**The bare key `key` is intentionally not in the redaction set** — it is too generic and would clobber legitimate structured fields.
+
+---
+
+## Child loggers
+
+Bind per-request context fields to every log call made through a child logger:
+
+```ts
+const reqLog = logger.child({ correlationId, orgId });
+reqLog.info('Processing request'); // → { service, correlationId, orgId, msg }
+```
+
+The `LogContext` type accepts `correlationId`, `userId`, `orgId`, and arbitrary extra fields. Child bindings are redacted at creation time, before pino freezes them — so a secret bound to a child logger is scrubbed on every line it produces.
+
+---
+
+## ESM + source-only distribution
+
+- `"type": "module"`, `moduleResolution: nodenext` — native ESM throughout.
+- Distributed **source-only**: `prepare` runs `tsc` on install, writing output to `dist/`. The `dist/` directory is gitignored and is NOT committed to the repository (unlike `@kineticflux/shared-dto`, which ships a committed `dist/`).
+- Consuming services import the built output via the two package `exports` subpaths: `.` (root) and `./testing`.
