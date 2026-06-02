@@ -65,6 +65,15 @@ function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
     return value.map((item) => redactDeep(item, seen)) as unknown as T;
   }
   if (value !== null && typeof value === 'object') {
+    // Only deep-walk PLAIN objects (and arrays, handled above). Class instances —
+    // Date, Buffer, Map, Set, RegExp, a raw IncomingMessage, TypeORM entities —
+    // are handed to pino's serializer untouched. Rebuilding them from Object.keys()
+    // corrupts them (Date -> {}, Buffer -> a byte-index blob) and, for a raw
+    // request object, deep-clones Node internals on every log line. (HIGH-1)
+    const proto = Object.getPrototypeOf(value as object);
+    if (proto !== Object.prototype && proto !== null) {
+      return value;
+    }
     // Cycle hit (the object is an ancestor of itself): return a marker, NOT the
     // raw object — emitting the original here would bypass redaction of its
     // sensitive keys.

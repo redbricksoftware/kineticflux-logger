@@ -653,6 +653,29 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
     expect(field(lines()[0], 'creds', 'token')).toBe('[REDACTED]');
     expect(JSON.stringify(lines()[0])).not.toContain('ONE-LEVEL-SECRET');
   });
+
+  it('passes a Date through intact (does not mangle it to {})', async () => {
+    const { logger, lines } = capture();
+    logger.log('has date', { startedAt: new Date('2020-01-02T03:04:05.000Z') });
+    await flushAsync();
+    expect(field(lines()[0], 'startedAt')).toBe('2020-01-02T03:04:05.000Z');
+  });
+
+  it('passes a Buffer through to pino as a Buffer, not a byte-index blob', async () => {
+    const { logger, lines } = capture();
+    logger.log('has buffer', { buf: Buffer.from('hi') });
+    await flushAsync();
+    expect(field(lines()[0], 'buf', 'type')).toBe('Buffer'); // Buffer.toJSON ran
+  });
+
+  it('still redacts a sensitive key nested under a plain object alongside a Date', async () => {
+    const { logger, lines } = capture();
+    logger.log('mixed', { startedAt: new Date('2020-01-02T03:04:05.000Z'), creds: { token: 'KILL' } });
+    await flushAsync();
+    expect(field(lines()[0], 'startedAt')).toBe('2020-01-02T03:04:05.000Z');
+    expect(field(lines()[0], 'creds', 'token')).toBe('[REDACTED]');
+    expect(JSON.stringify(lines()[0])).not.toContain('KILL');
+  });
 });
 
 describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
