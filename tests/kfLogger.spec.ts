@@ -437,9 +437,9 @@ describe('KFLogger redaction (HIGH-1)', () => {
 });
 
 describe('stack-trace cap (LOW-2)', () => {
-  function logBigError(nodeEnv: string): LogLine {
+  function logBigError(nodeEnv: string | undefined): LogLine {
     const prev = process.env.NODE_ENV;
-    process.env.NODE_ENV = nodeEnv;
+    if (nodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = nodeEnv;
     try {
       const lines: LogLine[] = [];
       const destination = new Writable({
@@ -469,6 +469,9 @@ describe('stack-trace cap (LOW-2)', () => {
   });
   it('does not cap in development', () => {
     expect((field(logBigError('development'), 'err', 'stack') as string).length).toBeGreaterThan(5000);
+  });
+  it('does not cap when NODE_ENV is unset (local dev)', () => {
+    expect((field(logBigError(undefined), 'err', 'stack') as string).length).toBeGreaterThan(5000);
   });
 });
 

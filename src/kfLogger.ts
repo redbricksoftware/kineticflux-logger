@@ -223,10 +223,9 @@ function buildPino(options: KFLoggerOptions): PinoLogger {
         const serialized = isAxiosLikeError(err)
           ? scrubAxiosError(err)
           : (pino.stdSerializers.err(err) as Record<string, unknown>);
-        if (
-          process.env.NODE_ENV !== 'development' &&
-          typeof serialized.stack === 'string'
-        ) {
+        const env = process.env.NODE_ENV;
+        const isDev = env === 'development' || env === undefined;
+        if (!isDev && typeof serialized.stack === 'string') {
           serialized.stack = serialized.stack.slice(0, 5000);
         }
         return serialized;
