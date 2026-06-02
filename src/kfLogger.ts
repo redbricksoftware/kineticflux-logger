@@ -70,6 +70,11 @@ function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
     // are handed to pino's serializer untouched. Rebuilding them from Object.keys()
     // corrupts them (Date -> {}, Buffer -> a byte-index blob) and, for a raw
     // request object, deep-clones Node internals on every log line. (HIGH-1)
+    //
+    // Tradeoff: a class instance carrying a sensitive OWN field (e.g. a raw TypeORM
+    // entity row with a `token`/`apiKey` column) now passes through UNREDACTED,
+    // since we no longer walk class instances. Contract: callers must log secrets
+    // only inside plain-object meta fields, never embedded in a class instance.
     const proto = Object.getPrototypeOf(value as object);
     if (proto !== Object.prototype && proto !== null) {
       return value;

@@ -665,7 +665,7 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
     const { logger, lines } = capture();
     logger.log('has buffer', { buf: Buffer.from('hi') });
     await flushAsync();
-    expect(field(lines()[0], 'buf', 'type')).toBe('Buffer'); // Buffer.toJSON ran
+    expect(field(lines()[0], 'buf', 'type')).toBe('Buffer'); // pino JSON.stringify'd the Buffer via its toJSON()
   });
 
   it('still redacts a sensitive key nested under a plain object alongside a Date', async () => {
@@ -675,6 +675,18 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
     expect(field(lines()[0], 'startedAt')).toBe('2020-01-02T03:04:05.000Z');
     expect(field(lines()[0], 'creds', 'token')).toBe('[REDACTED]');
     expect(JSON.stringify(lines()[0])).not.toContain('KILL');
+  });
+
+  it('still walks and redacts a null-prototype dictionary', async () => {
+    const { logger, lines } = capture();
+    const dict: Record<string, unknown> = Object.create(null);
+    dict.token = 'NULLPROTO-SECRET';
+    dict.orgId = 'org-1';
+    logger.log('null proto', { dict });
+    await flushAsync();
+    expect(field(lines()[0], 'dict', 'token')).toBe('[REDACTED]');
+    expect(field(lines()[0], 'dict', 'orgId')).toBe('org-1');
+    expect(JSON.stringify(lines()[0])).not.toContain('NULLPROTO-SECRET');
   });
 });
 
