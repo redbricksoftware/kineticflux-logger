@@ -234,6 +234,9 @@ function buildPino(options: KFLoggerOptions): PinoLogger {
           ? scrubAxiosError(err)
           : (pino.stdSerializers.err(err) as Record<string, unknown>);
         const env = process.env.NODE_ENV;
+        // Stack caps are deliberately conservative: ONLY 'development'/unset are
+        // uncapped; 'staging' etc. still cap (unlike shouldUsePretty, which treats
+        // any non-prod/non-test as dev).
         const isDev = env === 'development' || env === undefined;
         if (!isDev && typeof serialized.stack === 'string') {
           serialized.stack = serialized.stack.slice(0, 5000);

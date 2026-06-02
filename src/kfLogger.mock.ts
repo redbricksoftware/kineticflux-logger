@@ -21,7 +21,8 @@ export class KFLoggerMock implements LoggerService {
 
   private record(level: string, message: string, contextOrMeta?: unknown): void {
     if (typeof contextOrMeta === 'string') this.calls.push({ level, message, context: contextOrMeta });
-    else this.calls.push({ level, message, meta: contextOrMeta });
+    else if (contextOrMeta !== undefined) this.calls.push({ level, message, meta: contextOrMeta });
+    else this.calls.push({ level, message });
   }
 
   log(message: string, contextOrMeta?: unknown): void { this.record('info', message, contextOrMeta); }

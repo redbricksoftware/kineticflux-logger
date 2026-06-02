@@ -71,6 +71,8 @@ expect(mock.calls[0]).toEqual({ level: 'error', message: 'oops', meta: ... });
 mock.reset(); // clear between test cases
 ```
 
+A string 2nd arg is recorded as `context`; an object 2nd arg is recorded as `meta` (the two shapes are mutually exclusive) — so assert on `context` for the NestJS string-context pattern, `meta` otherwise.
+
 ---
 
 ## NestJS-barrel contract (M4)
