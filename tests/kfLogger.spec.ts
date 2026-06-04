@@ -886,6 +886,21 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     expect(JSON.stringify(lines()[0])).not.toContain('STR-LEAK');
     expect(field(lines()[0], 'err', 'response', 'status')).toBe(401);
   });
+
+  // LOGGER-5: isAxiosError===false must skip the scrub path
+  it('does NOT scrub a non-Axios error that has isAxiosError:false (LOGGER-5)', async () => {
+    const { logger, lines } = capture();
+    const err = Object.assign(new Error('fetch fail'), {
+      config: { url: '/api', headers: { Authorization: 'Bearer TOKEN' } },
+      response: { status: 200, data: { access_token: 'AT' } },
+      isAxiosError: false, // vendor explicitly marks non-Axios
+    });
+    logger.error('oops', err);
+    await flushAsync();
+    // stdSerializers.err copies own props including config — verify scrub did NOT run
+    const serialized = lines()[0].err as Record<string, unknown>;
+    expect(serialized).toHaveProperty('config');
+  });
 });
 
 describe('factory + module (L7)', () => {

@@ -116,8 +116,15 @@ function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
   return value;
 }
 
-/** True for AxiosError-shaped errors (axios sets `isAxiosError`; defensively we
- * also treat any Error carrying a `config`/`response` pair as Axios-like). */
+/**
+ * True for AxiosError-shaped errors.
+ *
+ * Priority order (LOGGER-5):
+ * 1. `isAxiosError === true`  → definitely Axios, scrub it.
+ * 2. `isAxiosError === false` → vendor explicitly opted out; use stdSerializers.
+ * 3. `isAxiosError` absent    → structural fallback for axios < 0.20 which did
+ *    not set the flag; treat `config`+`response` together as Axios-like.
+ */
 function isAxiosLikeError(err: unknown): err is Error & {
   isAxiosError?: boolean;
   config?: Record<string, unknown>;
@@ -125,7 +132,9 @@ function isAxiosLikeError(err: unknown): err is Error & {
 } {
   if (!(err instanceof Error)) return false;
   const e = err as unknown as Record<string, unknown>;
-  return e.isAxiosError === true || ('config' in e && 'response' in e);
+  if (e.isAxiosError === true) return true;
+  if (e.isAxiosError === false) return false; // vendor intentionally false
+  return 'config' in e && 'response' in e;   // structural fallback for axios < 0.20
 }
 
 /**
