@@ -392,6 +392,33 @@ describe('KFLoggerMock', () => {
     mock.warn('low mem', 'MemoryService');
     expect(mock.calls[0]).toMatchObject({ level: 'warn', message: 'low mem', context: 'MemoryService' });
   });
+
+  // LOGGER-2: 3-arg error() form captures err + meta correctly
+  it('records err field on 3-arg error() call (LOGGER-2)', () => {
+    const mock = new KFLoggerMock();
+    const err = new Error('boom');
+    mock.error('msg', err, { orgId: '1' });
+    expect(mock.calls[0].err).toBe(err);
+    expect(mock.calls[0].meta).toEqual({ orgId: '1' });
+    expect(mock.calls[0].level).toBe('error');
+    expect(mock.calls[0].message).toBe('msg');
+  });
+
+  it('records meta on 2-arg error() call with plain object (LOGGER-2)', () => {
+    const mock = new KFLoggerMock();
+    mock.error('msg', { orgId: '2' });
+    expect(mock.calls[0].meta).toEqual({ orgId: '2' });
+    expect(mock.calls[0].err).toBeUndefined();
+  });
+
+  it('3-arg error() with string context captures context not meta (LOGGER-2)', () => {
+    const mock = new KFLoggerMock();
+    const err = new Error('oops');
+    mock.error('msg', err, 'SomeContext');
+    expect(mock.calls[0].err).toBe(err);
+    expect(mock.calls[0].context).toBe('SomeContext');
+    expect(mock.calls[0].meta).toBeUndefined();
+  });
 });
 
 describe('KFLogger redaction (HIGH-1)', () => {

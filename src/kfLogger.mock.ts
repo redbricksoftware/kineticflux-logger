@@ -4,6 +4,7 @@ export interface MockLogCall {
   level: string;
   message: string;
   context?: string;
+  err?: Error;
   meta?: unknown;
 }
 
@@ -31,7 +32,18 @@ export class KFLoggerMock implements LoggerService {
 
   warn(message: string, contextOrMeta?: unknown): void { this.record('warn', message, contextOrMeta); }
 
-  error(message: string, contextOrMeta?: unknown): void { this.record('error', message, contextOrMeta); }
+  error(message: string, errorOrMeta?: Error | string | unknown, contextOrMeta?: unknown): void {
+    if (errorOrMeta instanceof Error) {
+      // 3-arg form: error(msg, err, context?)
+      const call: MockLogCall = { level: 'error', message, err: errorOrMeta };
+      if (typeof contextOrMeta === 'string') call.context = contextOrMeta;
+      else if (contextOrMeta !== undefined) call.meta = contextOrMeta;
+      this.calls.push(call);
+    } else {
+      // 2-arg form (NestJS compat / plain meta)
+      this.record('error', message, errorOrMeta);
+    }
+  }
 
   debug(message: string, contextOrMeta?: unknown): void { this.record('debug', message, contextOrMeta); }
 
