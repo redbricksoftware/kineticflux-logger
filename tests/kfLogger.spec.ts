@@ -578,6 +578,17 @@ describe('shouldUsePretty — pretty defaults OFF under test/prod, ON only in lo
     setEnv('test', '1');
     expect(() => new KFLogger({ service: 'pretty-default-test' })).not.toThrow();
   });
+
+  // LOGGER-3: staging/ci must NOT activate pretty (pino-pretty is a devDep)
+  it('defaults OFF when NODE_ENV=staging (LOGGER-3)', () => {
+    setEnv('staging', undefined);
+    expect(shouldUsePretty({})).toBe(false);
+  });
+
+  it('defaults OFF when NODE_ENV=ci (LOGGER-3)', () => {
+    setEnv('ci', undefined);
+    expect(shouldUsePretty({})).toBe(false);
+  });
 });
 
 describe('pino-pretty dependency placement (LOW-1)', () => {

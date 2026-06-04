@@ -199,6 +199,11 @@ function messageToString(message: unknown): string {
  * disables pretty regardless (pino cannot pipe a transport to an arbitrary
  * stream).
  *
+ * Returns `true` only when `NODE_ENV` is `'development'` or unset (i.e. a
+ * local dev box), and no jest worker is active. `staging`, `ci`, or any other
+ * non-development value all return `false` — matching the stack-trace-cap
+ * `isDev` logic at the err serializer (LOGGER-3).
+ *
  * Exported for direct unit testing of the decision — the worker transport itself
  * cannot be exercised under a consumer's ESM sandbox, so the decision is the
  * thing tests must lock in.
@@ -208,7 +213,8 @@ export function shouldUsePretty(options: Pick<KFLoggerOptions, 'destination' | '
   if (options.pretty !== undefined) return options.pretty;
   const env = process.env.NODE_ENV;
   const inTest = env === 'test' || process.env.JEST_WORKER_ID !== undefined;
-  return env !== 'production' && !inTest;
+  const isDev = env === 'development' || env === undefined;
+  return isDev && !inTest;
 }
 
 function buildPino(options: KFLoggerOptions): PinoLogger {
