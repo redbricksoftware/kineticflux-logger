@@ -31,8 +31,11 @@ const REDACTED = '[REDACTED]';
  * from the 2026-05-29 security audit (logger.md HIGH-1 / MED-L2) — it is the
  * superset of the legacy pino `redact.paths` keys plus the OAuth/connector
  * fields that real AxiosError bodies carry.
+ *
+ * Exported so that tests can import the production set directly instead of
+ * maintaining a parallel copy that could drift. @internal
  */
-const SENSITIVE_KEYS: ReadonlySet<string> = new Set(
+export const SENSITIVE_KEYS: ReadonlySet<string> = new Set(
   [
     'authorization',
     'password',

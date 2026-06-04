@@ -2,7 +2,7 @@ import { Writable } from 'node:stream';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { KFLogger, shouldUsePretty } from '../src/kfLogger.js';
+import { KFLogger, shouldUsePretty, SENSITIVE_KEYS as SENSITIVE_KEYS_SET } from '../src/kfLogger.js';
 import { KFLoggerMock } from '../src/kfLogger.mock.js';
 import { KFLoggerModule } from '../src/kfLogger.module.js';
 import { createLogger } from '../src/createLogger.js';
@@ -653,13 +653,8 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
   const capture = captureLogger;
   const flushAsync = flush;
 
-  // The do-it-right key list from the security audit / code review.
-  const SENSITIVE_KEYS = [
-    'authorization', 'password', 'token', 'secret', 'apiKey', 'api_key',
-    'cookie', 'set-cookie', 'client_secret', 'clientSecret', 'refresh_token',
-    'refreshToken', 'access_token', 'accessToken', 'signingSecret', 'privateKey',
-    'sessionToken', 'registrationToken',
-  ];
+  // Imported from production source so the test set can never drift (LOGGER-N3).
+  const SENSITIVE_KEYS = [...SENSITIVE_KEYS_SET];
 
   SENSITIVE_KEYS.forEach((k) => {
     it(`redacts a BARE TOP-LEVEL ${k}`, async () => {
