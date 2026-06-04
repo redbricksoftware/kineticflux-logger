@@ -724,6 +724,23 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
     expect(field(lines()[0], 'dict', 'orgId')).toBe('org-1');
     expect(JSON.stringify(lines()[0])).not.toContain('NULLPROTO-SECRET');
   });
+
+  // LOGGER-1: plain-object at err key must be recursively redacted
+  it('redacts a plain object at the err key (LOGGER-1)', async () => {
+    const { logger, lines } = capture();
+    logger.log('msg', { err: { token: 'SECRET', message: 'x' } });
+    await flushAsync();
+    expect(field(lines()[0], 'err')).not.toMatchObject({ token: 'SECRET' });
+    expect(JSON.stringify(lines()[0])).not.toContain('SECRET');
+  });
+
+  it('leaves an actual Error instance at the err key for the serializer (LOGGER-1)', async () => {
+    const { logger, lines } = capture();
+    logger.log('msg', { err: new Error('boom') });
+    await flushAsync();
+    const parsed = lines()[0];
+    expect(parsed.err).toHaveProperty('message', 'boom');
+  });
 });
 
 describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {

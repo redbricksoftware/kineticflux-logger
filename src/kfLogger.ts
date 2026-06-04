@@ -88,8 +88,10 @@ function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
     const source = value as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(source)) {
-      if (key === 'err') {
+      if (key === 'err' && source[key] instanceof Error) {
         // Leave the live Error for the err serializer (runs after this hook).
+        // Only actual Error instances are exempted — plain objects at `err` are
+        // fully redacted like any other key (LOGGER-1).
         out[key] = source[key];
       } else if (SENSITIVE_KEYS.has(key.toLowerCase())) {
         out[key] = REDACTED;
