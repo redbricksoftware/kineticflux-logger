@@ -3,6 +3,15 @@ import type { Logger as PinoLogger, LoggerOptions } from 'pino';
 import type { LoggerService, LogLevel } from '@nestjs/common';
 import type { KFLoggerOptions, LogContext, KFLogLevel } from './types.js';
 
+/**
+ * Maps NestJS LogLevel strings to pino level strings.
+ *
+ * NOTE: NestJS's `'log'` level maps to pino's `'info'` threshold.
+ * Calling `setLogLevels(['log'])` alone suppresses `verbose` and `debug` calls —
+ * this differs from NestJS's native behavior where `'log'` is an inclusive basic
+ * level. Pass `['verbose', 'debug', 'log', 'warn', 'error']` to match NestJS
+ * defaults.
+ */
 const NESTJS_TO_PINO: Record<string, KFLogLevel> = {
   log: 'info',
   verbose: 'trace',
@@ -385,6 +394,9 @@ export class KFLogger implements LoggerService {
    * Called by NestJS to set which log levels are active.
    * Maps the NestJS LogLevel array to pino's single-level threshold.
    * The minimum (most verbose) enabled level wins.
+   *
+   * NOTE: `'log'` maps to pino's `'info'` threshold (see NESTJS_TO_PINO).
+   * `setLogLevels(['log'])` alone suppresses `verbose` and `debug` output.
    */
   setLogLevels(levels: LogLevel[]): void {
     const pinoLevels = levels.map(l => NESTJS_TO_PINO[l]).filter(Boolean) as KFLogLevel[];

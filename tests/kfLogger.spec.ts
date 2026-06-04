@@ -284,6 +284,20 @@ describe('KFLogger', () => {
       expect(lines()).toHaveLength(1);
       expect(field(lines()[0], 'level')).toBe('trace');
     });
+
+    // LOGGER-4: lock in that setLogLevels(['log']) sets pino threshold to 'info'
+    // suppressing debug/verbose but not info/warn/error.
+    it("setLogLevels(['log']) sets pino threshold to 'info' — suppresses debug (LOGGER-4)", async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, level: 'debug', destination: dest });
+      logger.setLogLevels(['log']);
+      logger.debug('should be suppressed');
+      logger.verbose('also suppressed');
+      logger.info('info is visible');
+      await flush();
+      expect(lines()).toHaveLength(1);
+      expect(field(lines()[0], 'msg')).toBe('info is visible');
+    });
   });
 
   describe('child()', () => {
