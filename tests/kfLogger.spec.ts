@@ -44,7 +44,12 @@ function makeTestDest(): { dest: Writable; lines: () => LogLine[] } {
   return { dest, lines: () => raw };
 }
 
-/** Wait for pino to flush its async write queue. */
+/**
+ * Waits one event-loop tick for pino to flush.
+ * Safe because pino writes synchronously to an in-memory Writable in this
+ * test configuration (no transport worker thread). If pino's internal
+ * buffering changes, switch to `pino.destination({ sync: true })` instead.
+ */
 function flush(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve));
 }
@@ -454,10 +459,6 @@ describe('KFLogger redaction (HIGH-1)', () => {
     return { logger, lines: () => out };
   }
 
-  function flushAsync(): Promise<void> {
-    return new Promise(resolve => setImmediate(resolve));
-  }
-
   const topLevelKeys = [
     'password', 'secret', 'apiKey', 'sessionToken', 'registrationToken',
     'token', 'accessToken', 'refreshToken', 'clientSecret', 'authorization',
@@ -467,7 +468,7 @@ describe('KFLogger redaction (HIGH-1)', () => {
     it(`redacts nested *.${k}`, async () => {
       const { logger, lines } = capture();
       logger.log('msg', { creds: { [k]: 'super-secret-value' } });
-      await flushAsync();
+      await flush();
       expect(field(lines()[0], 'creds', k)).toBe('[REDACTED]');
       expect(JSON.stringify(lines()[0])).not.toContain('super-secret-value');
     });
@@ -476,7 +477,7 @@ describe('KFLogger redaction (HIGH-1)', () => {
   it('redacts req.headers.authorization and req.headers.cookie', async () => {
     const { logger, lines } = capture();
     logger.log('req', { req: { headers: { authorization: 'Bearer leak', cookie: 'kf_refresh=leak' } } });
-    await flushAsync();
+    await flush();
     expect(field(lines()[0], 'req', 'headers', 'authorization')).toBe('[REDACTED]');
     expect(field(lines()[0], 'req', 'headers', 'cookie')).toBe('[REDACTED]');
     expect(JSON.stringify(lines()[0])).not.toContain('leak');
@@ -488,7 +489,7 @@ describe('KFLogger redaction (HIGH-1)', () => {
   it('does NOT redact a generic bare `key` field (single-source SENSITIVE_KEYS)', async () => {
     const { logger, lines } = capture();
     logger.log('generic key', { cacheKey: 'visible', nested: { key: 'also-visible' } });
-    await flushAsync();
+    await flush();
     expect(field(lines()[0], 'cacheKey')).toBe('visible');
     expect(field(lines()[0], 'nested', 'key')).toBe('also-visible');
   });
@@ -648,13 +649,9 @@ function captureLogger(): { logger: KFLogger; lines: () => LogLine[] } {
   return { logger, lines: () => out };
 }
 
-function flushImmediate(): Promise<void> {
-  return new Promise(resolve => setImmediate(resolve));
-}
-
 describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
   const capture = captureLogger;
-  const flushAsync = flushImmediate;
+  const flushAsync = flush;
 
   // The do-it-right key list from the security audit / code review.
   const SENSITIVE_KEYS = [
@@ -797,7 +794,7 @@ describe('KFLogger deep redaction (logger.md HIGH-1)', () => {
 
 describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
   const capture = captureLogger;
-  const flushAsync = flushImmediate;
+  const flushAsync = flush;
 
   function makeAxiosError(): Error {
     const e = new Error('Request failed with status code 401') as Error & Record<string, unknown>;
