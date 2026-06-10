@@ -26,6 +26,27 @@ const LEVEL_ORDER: KFLogLevel[] = ['trace', 'debug', 'info', 'warn', 'error', 'f
 const REDACTED = '[REDACTED]';
 
 /**
+ * Credential-bearing HTTP header names stripped by scrubAxiosError.
+ * Compared case-insensitively against the normalized (lowercased) key.
+ *
+ * These headers carry live credentials on outbound axios requests and MUST be
+ * deleted even when config.headers is a class instance (e.g. axios 1.x
+ * AxiosHeaders) whose prototype !== Object.prototype — which causes redactDeep
+ * to short-circuit and return the object untouched (logger-01-F1).
+ *
+ * Intentionally narrower than SENSITIVE_KEYS: covers only HTTP header names
+ * that are ALWAYS credential-bearing. SENSITIVE_KEYS handles arbitrary payload
+ * keys (token, secret, apiKey …) via deep-walk redaction on plain objects.
+ */
+const CREDENTIAL_HEADER_NAMES: ReadonlySet<string> = new Set([
+  'authorization',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'proxy-authorization',
+]);
+
+/**
  * Credential-shaped keys redacted at ANY depth (top-level, arbitrarily nested,
  * and inside arrays). Compared case-insensitively. This is the do-it-right list
  * from the 2026-05-29 security audit (logger.md HIGH-1 / MED-L2) — it is the
@@ -171,9 +192,26 @@ function scrubAxiosError(err: Error & {
     const safeConfig: Record<string, unknown> = {};
     if (typeof config.url === 'string') safeConfig.url = config.url;
     if (typeof config.method === 'string') safeConfig.method = config.method;
-    // Headers minus the credential-bearing ones, recursively redacted as a backstop.
+    // Headers: normalize to a plain dict FIRST so redactDeep actually walks it.
+    // On a real axios 1.x error, config.headers is an AxiosHeaders class instance
+    // (prototype !== Object.prototype), which causes redactDeep to return the
+    // object untouched — leaking Authorization / Cookie / x-api-key verbatim
+    // (logger-01-F1). Spreading extracts all own-enumerable properties into a
+    // new plain object that redactDeep will walk. Then explicitly delete every
+    // credential-bearing header key by case-insensitive name as the primary
+    // defense; redactDeep on the plain dict is the deep-redaction backstop for
+    // any remaining sensitive fields.
     if (config.headers && typeof config.headers === 'object') {
-      safeConfig.headers = redactDeep(config.headers as Record<string, unknown>);
+      // Spread to plain dict (handles AxiosHeaders and any other class instance).
+      const plainHeaders: Record<string, unknown> = { ...(config.headers as Record<string, unknown>) };
+      // Explicit credential-header deletion (case-insensitive) — primary defense.
+      for (const key of Object.keys(plainHeaders)) {
+        if (CREDENTIAL_HEADER_NAMES.has(key.toLowerCase())) {
+          plainHeaders[key] = REDACTED;
+        }
+      }
+      // Deep-walk the plain dict as a backstop for any other sensitive fields.
+      safeConfig.headers = redactDeep(plainHeaders);
     }
     // config.data is the request body — may carry client_secret/credentials. Drop it.
     base.config = safeConfig;

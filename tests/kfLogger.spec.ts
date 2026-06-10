@@ -879,6 +879,62 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     expect(field(lines()[0], 'err', 'response', 'status')).toBe(401);
   });
 
+  // logger-01-F1: AxiosHeaders is a class instance (non-plain prototype) so
+  // redactDeep short-circuits and returns it UNTOUCHED, leaking Authorization /
+  // Cookie / x-api-key verbatim. The fix must normalize headers to a plain dict
+  // BEFORE passing to redactDeep AND delete credential keys by case-insensitive
+  // name as a primary defense.
+  it('redacts Authorization, Cookie, and x-api-key when config.headers is a class instance (logger-01-F1)', async () => {
+    // Simulate a real axios 1.x AxiosHeaders instance: a class whose prototype
+    // is NOT Object.prototype, so redactDeep's plain-object guard returns early.
+    class FakeAxiosHeaders {
+      [key: string]: unknown;
+      constructor(init: Record<string, unknown>) {
+        Object.assign(this, init);
+      }
+      toJSON(): Record<string, unknown> {
+        const out: Record<string, unknown> = {};
+        for (const k of Object.keys(this)) out[k] = (this as Record<string, unknown>)[k];
+        return out;
+      }
+    }
+
+    const { logger, lines } = capture();
+    const e = new Error('Request failed with status code 401') as Error & Record<string, unknown>;
+    e.name = 'AxiosError';
+    e.isAxiosError = true;
+    e.config = {
+      url: 'https://api.vendor.com/oauth/token',
+      method: 'post',
+      headers: new FakeAxiosHeaders({
+        Authorization: 'Bearer LIVE-TOKEN',
+        'x-api-key': 'LIVE-KEY',
+        Cookie: 'sid=LIVE-COOKIE',
+        'Content-Type': 'application/json',
+      }),
+    };
+    e.response = {
+      status: 401,
+      statusText: 'Unauthorized',
+      data: { error: 'invalid_grant' },
+    };
+
+    logger.error('vendor 401', e);
+    await flushAsync();
+
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('LIVE-TOKEN');
+    expect(serialized).not.toContain('LIVE-KEY');
+    expect(serialized).not.toContain('LIVE-COOKIE');
+
+    // The safe header fields (non-credential) should still be present
+    expect(field(lines()[0], 'err', 'config', 'headers', 'Content-Type')).toBe('application/json');
+
+    // Diagnostic fields are preserved
+    expect(field(lines()[0], 'err', 'config', 'url')).toBe('https://api.vendor.com/oauth/token');
+    expect(field(lines()[0], 'err', 'response', 'status')).toBe(401);
+  });
+
   // LOGGER-5: isAxiosError===false must skip the scrub path
   it('does NOT scrub a non-Axios error that has isAxiosError:false (LOGGER-5)', async () => {
     const { logger, lines } = capture();
