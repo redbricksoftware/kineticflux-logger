@@ -935,6 +935,40 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     expect(field(lines()[0], 'err', 'response', 'status')).toBe(401);
   });
 
+  // X-Auth-Token gap: BigCommerce (and others) send the store API token as
+  // X-Auth-Token on every request. It is NOT in SENSITIVE_KEYS (which matches
+  // 'token' exactly, not as a substring of 'x-auth-token'), so a 4xx/5xx from
+  // BigCommerce would log the live token in cleartext unless it is in
+  // CREDENTIAL_HEADER_NAMES (logger-01-F1 follow-up).
+  it('redacts X-Auth-Token (BigCommerce) when config.headers is a class instance', async () => {
+    class FakeAxiosHeaders {
+      [key: string]: unknown;
+      constructor(init: Record<string, unknown>) { Object.assign(this, init); }
+    }
+
+    const { logger, lines } = capture();
+    const e = new Error('Request failed with status code 403') as Error & Record<string, unknown>;
+    e.name = 'AxiosError';
+    e.isAxiosError = true;
+    e.config = {
+      url: 'https://api.bigcommerce.com/v2/orders',
+      method: 'get',
+      headers: new FakeAxiosHeaders({
+        'X-Auth-Token': 'LIVE-BC-TOKEN',
+        'Content-Type': 'application/json',
+      }),
+    };
+    e.response = { status: 403, statusText: 'Forbidden', data: { title: 'Forbidden' } };
+
+    logger.error('bigcommerce 403', e);
+    await flushAsync();
+
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('LIVE-BC-TOKEN');
+    // Non-credential headers are still present
+    expect(field(lines()[0], 'err', 'config', 'headers', 'Content-Type')).toBe('application/json');
+  });
+
   // LOGGER-5: isAxiosError===false must skip the scrub path
   it('does NOT scrub a non-Axios error that has isAxiosError:false (LOGGER-5)', async () => {
     const { logger, lines } = capture();

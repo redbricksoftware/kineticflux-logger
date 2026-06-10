@@ -43,6 +43,9 @@ const CREDENTIAL_HEADER_NAMES: ReadonlySet<string> = new Set([
   'cookie',
   'set-cookie',
   'x-api-key',
+  'x-auth-token',    // BigCommerce store API token (X-Auth-Token), and similar
+  'api-key',         // defense-in-depth: generic API key header pattern
+  'authentication',  // defense-in-depth: non-standard auth header variant
   'proxy-authorization',
 ]);
 
@@ -219,6 +222,9 @@ function scrubAxiosError(err: Error & {
 
   const response = err.response;
   if (response && typeof response === 'object') {
+    // response.headers, response.config, and response.request are intentionally
+    // excluded: they may carry Set-Cookie / Authorization from the vendor response
+    // and add no diagnostic value beyond what the request config already provides.
     const safeResponse: Record<string, unknown> = {};
     if ('status' in response) safeResponse.status = response.status;
     if ('statusText' in response) safeResponse.statusText = response.statusText;
