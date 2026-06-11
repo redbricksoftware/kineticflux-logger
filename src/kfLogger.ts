@@ -61,14 +61,24 @@ const CREDENTIAL_HEADER_NAMES: ReadonlySet<string> = new Set([
  */
 export const SENSITIVE_KEYS: ReadonlySet<string> = new Set(
   [
+    // Standard auth headers
     'authorization',
+    'cookie',
+    'set-cookie',
+    // logger-01-F2: x-api-key is used by svc webhook polling and runner connectors
+    // (Anthropic, Ortto, JumpCloud). Also add proxy-authorization and common AWS/Azure
+    // credential headers so plain-object meta carrying any of these is always redacted.
+    'x-api-key',
+    'api-key',
+    'proxy-authorization',
+    'x-amz-security-token',
+    'x-functions-key',
+    // Generic credential-shaped keys
     'password',
     'token',
     'secret',
     'apiKey',
     'api_key',
-    'cookie',
-    'set-cookie',
     'client_secret',
     'clientSecret',
     'refresh_token',
@@ -79,6 +89,10 @@ export const SENSITIVE_KEYS: ReadonlySet<string> = new Set(
     'privateKey',
     'sessionToken',
     'registrationToken',
+    // Additional credential-shaped names (logger-01-F2)
+    'credentials',
+    'passwd',
+    'pwd',
   ].map((k) => k.toLowerCase()),
 );
 
