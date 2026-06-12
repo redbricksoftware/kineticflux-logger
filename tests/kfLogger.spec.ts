@@ -250,6 +250,45 @@ describe('KFLogger', () => {
       expect(lines()[0]).toMatchObject({ msg: 'something broke' });
       expect(field(lines()[0], 'stack')).toContain('Error: something broke');
     });
+
+    // logger-01-F4: a bare `error(someError)` must promote the first-arg Error
+    // to the `err` field (stack + diagnostics), not silently drop it.
+    it('bare error(Error) promotes the first-arg Error to the err field (logger-01-F4)', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      logger.error(new Error('request failed'));
+      await flush();
+
+      expect(field(lines()[0], 'msg')).toBe('request failed');
+      expect(field(lines()[0], 'err', 'message')).toBe('request failed');
+      expect(typeof field(lines()[0], 'err', 'stack')).toBe('string');
+    });
+
+    // logger-01-F4: a bare first-arg AxiosError must still be scrubbed (the err
+    // serializer runs because the Error is promoted to the err field).
+    it('bare error(AxiosError) is promoted AND credential-scrubbed (logger-01-F4)', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, destination: dest });
+
+      const e = new Error('Request failed with status code 401') as Error & Record<string, unknown>;
+      e.name = 'AxiosError';
+      e.isAxiosError = true;
+      e.config = {
+        url: 'https://api.vendor.com/oauth/token',
+        method: 'post',
+        headers: { Authorization: 'Bearer FIRST-ARG-SECRET' },
+      };
+      e.response = { status: 401, statusText: 'Unauthorized', data: { error: 'invalid_grant' } };
+
+      logger.error(e);
+      await flush();
+
+      const serialized = JSON.stringify(lines()[0]);
+      expect(serialized).not.toContain('FIRST-ARG-SECRET');
+      expect(field(lines()[0], 'err', 'message')).toBe('Request failed with status code 401');
+      expect(field(lines()[0], 'err', 'config', 'url')).toBe('https://api.vendor.com/oauth/token');
+    });
   });
 
   describe('level gating', () => {

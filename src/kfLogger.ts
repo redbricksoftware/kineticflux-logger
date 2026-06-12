@@ -408,6 +408,13 @@ export class KFLogger implements LoggerService {
    *   error(msg, err: Error)               — Error auto-serialized to err field
    *   error(msg, err: Error, { orgId })    — Error + extra context
    *   error(msg, { err, orgId })           — Error embedded in LogContext
+   *   error(err: Error)                    — bare Error → promoted to err field
+   *
+   * logger-01-F4: when the FIRST arg is an Error and no explicit error/meta arg
+   * follows, promote it to the `err` field so the stack and (scrubbed) Axios
+   * diagnostics survive. svc calls `logger.error(err)` directly on real error
+   * paths (eval-svc-proxy, token-svc-client); without this the err serializer
+   * never runs and only the bare `.message` string is logged.
    */
   error(
     message: unknown,
@@ -419,6 +426,11 @@ export class KFLogger implements LoggerService {
 
     if (errorOrMeta instanceof Error) {
       extra = { ...extra, err: errorOrMeta };
+    } else if (errorOrMeta === undefined && message instanceof Error) {
+      // Bare `error(someError)` — promote the first-arg Error to `err` so the
+      // serializer (and AxiosError scrub) runs. messageToString(message) below
+      // still emits the Error's `.message` as `msg`. (logger-01-F4)
+      extra = { ...extra, err: message };
     } else if (typeof errorOrMeta === 'string') {
       // NestJS passes stack trace string as second arg — keep it as 'stack'
       if (errorOrMeta) extra = { ...extra, stack: errorOrMeta };
