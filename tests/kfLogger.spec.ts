@@ -954,6 +954,54 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     expect(field(lines()[0], 'err', 'response', 'status')).toBe(401);
   });
 
+  // logger-01-F6: a large plain-object response.data body must be size-bounded
+  // outside dev so a noisy vendor error can't bloat the log line.
+  it('truncates an oversized object response.data outside dev (logger-01-F6)', async () => {
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'staging';
+    try {
+      const { logger, lines } = capture();
+      const e = makeAxiosError() as Error & Record<string, unknown>;
+      // A big validation-error-array-style body (well over the 8000-char cap).
+      const bigErrors = Array.from({ length: 1000 }, (_, i) => ({
+        field: `field_${i}`,
+        message: 'this value is invalid and the explanation is rather long',
+      }));
+      e.response = { status: 422, statusText: 'Unprocessable Entity', data: { errors: bigErrors } };
+      logger.error('vendor validation failed', e);
+      await flushAsync();
+      const data = field(lines()[0], 'err', 'response', 'data');
+      expect(typeof data).toBe('string');
+      expect(data as string).toMatch(/^\[response\.data truncated: \d+ chars\]$/);
+      // Diagnostics still present
+      expect(field(lines()[0], 'err', 'response', 'status')).toBe(422);
+    } finally {
+      process.env.NODE_ENV = prev;
+    }
+  });
+
+  it('does NOT truncate a small object response.data, and still redacts it (logger-01-F6)', async () => {
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'staging';
+    try {
+      const { logger, lines } = capture();
+      const e = makeAxiosError() as Error & Record<string, unknown>;
+      e.response = {
+        status: 401,
+        statusText: 'Unauthorized',
+        data: { error: 'invalid_grant', access_token: 'SMALL-LEAK' },
+      };
+      logger.error('vendor oauth failed', e);
+      await flushAsync();
+      // Small body is kept as an object and its secret is redacted (not truncated).
+      expect(field(lines()[0], 'err', 'response', 'data', 'error')).toBe('invalid_grant');
+      expect(field(lines()[0], 'err', 'response', 'data', 'access_token')).toBe('[REDACTED]');
+      expect(JSON.stringify(lines()[0])).not.toContain('SMALL-LEAK');
+    } finally {
+      process.env.NODE_ENV = prev;
+    }
+  });
+
   // logger-01-F1: AxiosHeaders is a class instance (non-plain prototype) so
   // redactDeep short-circuits and returns it UNTOUCHED, leaking Authorization /
   // Cookie / x-api-key verbatim. The fix must normalize headers to a plain dict

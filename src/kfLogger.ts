@@ -50,6 +50,33 @@ function capStack(stack: string): string {
 }
 
 /**
+ * Max serialized size (chars of JSON) retained for the scrubbed AxiosError
+ * response.data projection outside local dev. Noisy vendor APIs return large
+ * error bodies (validation arrays, HTML-in-JSON) on hot poll paths; emitting
+ * them whole is a log-volume / ingestion-backpressure hazard (logger-01-F6).
+ */
+const RESPONSE_DATA_CAP = 8000;
+
+/**
+ * Bound the size of an already-redacted, plain JSON-ish value outside local dev.
+ * If the JSON serialization exceeds RESPONSE_DATA_CAP, replace it with a
+ * truncation marker carrying the original byte length so the diagnostic that it
+ * was large survives without the volume. In dev, pass through untouched.
+ */
+function boundResponseData(redacted: unknown): unknown {
+  if (isDevEnv()) return redacted;
+  let json: string;
+  try {
+    json = JSON.stringify(redacted) ?? '';
+  } catch {
+    // Non-serializable (shouldn't happen post-redactDeep, but be defensive).
+    return '[unserializable response.data]';
+  }
+  if (json.length <= RESPONSE_DATA_CAP) return redacted;
+  return `[response.data truncated: ${json.length} chars]`;
+}
+
+/**
  * Credential-bearing HTTP header names stripped by scrubAxiosError.
  * Compared case-insensitively against the normalized (lowercased) key.
  *
@@ -270,8 +297,12 @@ function scrubAxiosError(err: Error & {
     if ('data' in response) {
       // A parsed object body is deep-redacted; a raw string body (non-JSON
       // responseType) can embed tokens and can't be key-walked — drop it. (M2)
+      // The redacted object body is then size-bounded outside dev so a large
+      // vendor error body can't bloat the log line (logger-01-F6).
       safeResponse.data =
-        typeof response.data === 'string' ? REDACTED : redactDeep(response.data);
+        typeof response.data === 'string'
+          ? REDACTED
+          : boundResponseData(redactDeep(response.data));
     }
     base.response = safeResponse;
   }

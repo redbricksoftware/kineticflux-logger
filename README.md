@@ -129,7 +129,7 @@ sessionToken    registrationToken
 `AxiosError`-shaped errors (those carrying `isAxiosError: true` or a `config`/`response` pair) are scrubbed before serialization:
 - `config.headers` — redacted via `redactDeep`.
 - `config.data` (request body) — dropped entirely.
-- `response.data` — plain-object bodies are deep-redacted; raw string bodies are replaced with `[REDACTED]`.
+- `response.data` — plain-object bodies are deep-redacted (and, outside local dev, truncated to a `[response.data truncated: N chars]` marker when the serialized projection exceeds 8000 chars); raw string bodies are replaced with `[REDACTED]`.
 - `request` (`ClientRequest` whose `_header` carries `Authorization`) — dropped entirely.
 - `config.url`, `config.method`, `response.status`, `response.statusText` — kept for diagnostics.
 
