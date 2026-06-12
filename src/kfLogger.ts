@@ -188,6 +188,11 @@ function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
     seen.add(value as object);
     const source = value as Record<string, unknown>;
     const out: Record<string, unknown> = {};
+    // NOTE (logger-01-F7): we rebuild plain objects from Object.keys(), so
+    // symbol-keyed and non-enumerable own properties are dropped from the log
+    // output. Harmless for JSON-ish meta (string, enumerable keys); documented as
+    // LIMIT 3 in the README. Use Reflect.ownKeys here only if symbol fidelity is
+    // ever required — not recommended for a log formatter.
     for (const key of Object.keys(source)) {
       if (key === 'err' && source[key] instanceof Error) {
         // Leave the live Error for the err serializer (runs after this hook).

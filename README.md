@@ -155,6 +155,8 @@ logger.info('Loaded connector', { entity: rawTypeOrmEntity });
 logger.info('Loaded connector', { connectorId: entity.id, vendor: entity.vendor });
 ```
 
+**LIMIT 3 — symbol-keyed / non-enumerable fields.** `redactDeep` rebuilds each plain object from `Object.keys()`, so **symbol-keyed and non-enumerable own properties are dropped** from any plain-object meta that passes through the formatter. This is harmless for typical JSON-ish meta (which has only string, enumerable keys), but a caller relying on a symbol-keyed field appearing in logs will not see it. Pass log fields as ordinary string-keyed, enumerable properties.
+
 **The bare key `key` is intentionally not in the redaction set** — it is too generic and would clobber legitimate structured fields.
 
 ---
