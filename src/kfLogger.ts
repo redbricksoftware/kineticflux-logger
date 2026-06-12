@@ -26,6 +26,30 @@ const LEVEL_ORDER: KFLogLevel[] = ['trace', 'debug', 'info', 'warn', 'error', 'f
 const REDACTED = '[REDACTED]';
 
 /**
+ * Max chars retained for a stack trace outside local dev. Applied to BOTH the
+ * `err` serializer's `err.stack` AND the NestJS string-stack second-arg path
+ * (error(msg, stackString)), which stores the stack at the top-level `stack`
+ * key without passing through the err serializer (logger-01-F5). Documented in
+ * the README ("Stack-trace length").
+ */
+const STACK_CAP = 5000;
+
+/**
+ * True only on a local-dev box (NODE_ENV unset or 'development'). Stack-trace
+ * caps are deliberately conservative: 'staging'/'ci'/'production'/'test' all
+ * cap, unlike shouldUsePretty which treats any non-prod/non-test as dev.
+ */
+function isDevEnv(): boolean {
+  const env = process.env.NODE_ENV;
+  return env === 'development' || env === undefined;
+}
+
+/** Cap a stack string to STACK_CAP outside local dev; pass through in dev. */
+function capStack(stack: string): string {
+  return isDevEnv() ? stack : stack.slice(0, STACK_CAP);
+}
+
+/**
  * Credential-bearing HTTP header names stripped by scrubAxiosError.
  * Compared case-insensitively against the normalized (lowercased) key.
  *
@@ -320,13 +344,8 @@ function buildPino(options: KFLoggerOptions): PinoLogger {
         const serialized = isAxiosLikeError(err)
           ? scrubAxiosError(err)
           : (pino.stdSerializers.err(err) as Record<string, unknown>);
-        const env = process.env.NODE_ENV;
-        // Stack caps are deliberately conservative: ONLY 'development'/unset are
-        // uncapped; 'staging' etc. still cap (unlike shouldUsePretty, which treats
-        // any non-prod/non-test as dev).
-        const isDev = env === 'development' || env === undefined;
-        if (!isDev && typeof serialized.stack === 'string') {
-          serialized.stack = serialized.stack.slice(0, 5000);
+        if (typeof serialized.stack === 'string') {
+          serialized.stack = capStack(serialized.stack);
         }
         return serialized;
       },
@@ -432,8 +451,10 @@ export class KFLogger implements LoggerService {
       // still emits the Error's `.message` as `msg`. (logger-01-F4)
       extra = { ...extra, err: message };
     } else if (typeof errorOrMeta === 'string') {
-      // NestJS passes stack trace string as second arg — keep it as 'stack'
-      if (errorOrMeta) extra = { ...extra, stack: errorOrMeta };
+      // NestJS passes stack trace string as second arg — keep it as 'stack'.
+      // This top-level key bypasses the err serializer, so apply the same
+      // env-gated 5000-char cap here (logger-01-F5).
+      if (errorOrMeta) extra = { ...extra, stack: capStack(errorOrMeta) };
     } else if (errorOrMeta && typeof errorOrMeta === 'object') {
       extra = { ...extra, ...(errorOrMeta as Record<string, unknown>) };
     }

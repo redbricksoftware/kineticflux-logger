@@ -571,6 +571,42 @@ describe('stack-trace cap (LOW-2)', () => {
   it('does not cap when NODE_ENV is unset (local dev)', () => {
     expect((field(logBigError(undefined), 'err', 'stack') as string).length).toBeGreaterThan(5000);
   });
+
+  // logger-01-F5: the NestJS string-stack second-arg path stores the stack at the
+  // top-level `stack` key WITHOUT passing through the err serializer, so it must
+  // get the same env-gated 5000-char cap.
+  function logBigStringStack(nodeEnv: string | undefined): LogLine {
+    const prev = process.env.NODE_ENV;
+    if (nodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = nodeEnv;
+    try {
+      const lines: LogLine[] = [];
+      const destination = new Writable({
+        write(c: Buffer, _e: string, cb: () => void) {
+          const t = c.toString().trim();
+          for (const line of t.split('\n')) {
+            const tr = line.trim();
+            if (tr) {
+              try { lines.push(JSON.parse(tr)); } catch { /* skip */ }
+            }
+          }
+          cb();
+        },
+      });
+      const logger = new KFLogger({ service: 'test', destination, pretty: false, level: 'trace' });
+      const bigStack = 'Error: boom\n' + 'a'.repeat(20000);
+      logger.error('failed', bigStack);
+      return lines[0];
+    } finally {
+      process.env.NODE_ENV = prev;
+    }
+  }
+
+  it('caps a NestJS string-stack second arg at 5000 chars in staging (logger-01-F5)', () => {
+    expect((field(logBigStringStack('staging'), 'stack') as string).length).toBeLessThanOrEqual(5000);
+  });
+  it('does not cap a NestJS string-stack second arg in development (logger-01-F5)', () => {
+    expect((field(logBigStringStack('development'), 'stack') as string).length).toBeGreaterThan(5000);
+  });
 });
 
 describe('shouldUsePretty — pretty defaults OFF under test/prod, ON only in local dev', () => {
