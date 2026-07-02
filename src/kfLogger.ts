@@ -608,12 +608,22 @@ function serializeErrorSafely(value: unknown, ctx: RedactCtx = newRedactCtx()): 
   return serialized;
 }
 
-/** Coerce a log message to a string without collapsing objects to "[object Object]". */
+/**
+ * Coerce a log message to a string without collapsing objects to "[object
+ * Object]". A STRING message is passed through verbatim (LIMIT 1 — message
+ * strings are never scrubbed). But an OBJECT message (the pino-vs-NestJS
+ * arg-order trap: `logger.info({ accessToken }, 'msg')`) is credential-redacted
+ * before JSON.stringify, so a mis-ordered call can't leak secrets into `msg`
+ * (LOGGER-SEC-012/013). Class instances (incl. Error) keep their prior behavior.
+ */
 function messageToString(message: unknown): string {
   if (typeof message === 'string') return message;
   if (message instanceof Error) return message.message;
   if (message !== null && typeof message === 'object') {
-    try { return JSON.stringify(message); } catch { return String(message); }
+    // Deep-redact PLAIN objects/arrays before stringifying; a class instance is
+    // left as-is (consistent with LIMIT 2 — redactDeep short-circuits it anyway).
+    const safe = redactDeep(message);
+    try { return JSON.stringify(safe); } catch { return String(safe); }
   }
   return String(message);
 }
@@ -735,6 +745,32 @@ export class KFLogger implements LoggerService {
     return { ...(meta ?? {}), ...(context ? { context } : {}) };
   }
 
+  /**
+   * Shared body for the non-error levels (log/warn/debug/verbose/fatal).
+   *
+   * - LOGGER-PERF-003/004: short-circuit on a suppressed level BEFORE doing any
+   *   binding allocation or message serialization, so a disabled `debug`/`verbose`
+   *   on a hot path costs ~nothing (preserving pino's native disabled-level cost).
+   * - LOGGER-XUX-003 / LOGGER-BUG-004: an Error in the meta slot is promoted to
+   *   the `err` field (routed through the scrubbing serializer), NOT spread as
+   *   bindings — spreading a class instance drops the non-enumerable message/stack
+   *   (silent data loss) and leaks an AxiosError's enumerable config.headers.
+   */
+  private _emit(
+    level: 'info' | 'warn' | 'debug' | 'trace' | 'fatal',
+    message: unknown,
+    contextOrMeta?: string | LogContext | Error,
+    nestContext?: string,
+  ): void {
+    if (!this._pino.isLevelEnabled(level)) return;
+    if (contextOrMeta instanceof Error) {
+      this._pino[level]({ err: contextOrMeta }, messageToString(message));
+      return;
+    }
+    const { context, meta } = this._resolve(contextOrMeta);
+    this._pino[level](this._bindings(context ?? nestContext, meta), messageToString(message));
+  }
+
   /** NOTE: redaction is key-based on structured fields only — never put secrets in the message string. */
   // ─── LoggerService interface ─────────────────────────────────────────────────
   //
@@ -745,8 +781,7 @@ export class KFLogger implements LoggerService {
   // bound 'Foo' would be silently dropped.
 
   log(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
-    const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.info(this._bindings(context ?? nestContext, meta), messageToString(message));
+    this._emit('info', message, contextOrMeta, nestContext);
   }
 
   info(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
@@ -754,8 +789,7 @@ export class KFLogger implements LoggerService {
   }
 
   warn(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
-    const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.warn(this._bindings(context ?? nestContext, meta), messageToString(message));
+    this._emit('warn', message, contextOrMeta, nestContext);
   }
 
   /**
@@ -780,16 +814,14 @@ export class KFLogger implements LoggerService {
     errorOrMeta?: Error | string | LogContext,
     contextOrMeta?: string | LogContext,
   ): void {
+    // LOGGER-PERF-003/004: nothing to do if error level is suppressed.
+    if (!this._pino.isLevelEnabled('error')) return;
+
     const { context, meta } = this._resolve(contextOrMeta);
     let extra: Record<string, unknown> = this._bindings(context, meta);
 
     if (errorOrMeta instanceof Error) {
       extra = { ...extra, err: errorOrMeta };
-    } else if (errorOrMeta === undefined && message instanceof Error) {
-      // Bare `error(someError)` — promote the first-arg Error to `err` so the
-      // serializer (and AxiosError scrub) runs. messageToString(message) below
-      // still emits the Error's `.message` as `msg`. (logger-01-F4)
-      extra = { ...extra, err: message };
     } else if (typeof errorOrMeta === 'string') {
       // NestJS passes stack trace string as second arg — keep it as 'stack'.
       // This top-level key bypasses the err serializer, so apply the same
@@ -799,23 +831,28 @@ export class KFLogger implements LoggerService {
       extra = { ...extra, ...(errorOrMeta as Record<string, unknown>) };
     }
 
+    // LOGGER-BUG-005 (extends logger-01-F4): promote a first-arg Error to `err`
+    // whenever `err` isn't already set — bare `error(err)`, `error(err, {meta})`,
+    // and `error(err, 'Ctx')` all keep the stack + scrubbed Axios diagnostics.
+    // messageToString(message) below still emits the Error's `.message` as `msg`.
+    if (message instanceof Error && !('err' in extra)) {
+      extra = { ...extra, err: message };
+    }
+
     this._pino.error(extra, messageToString(message));
   }
 
   debug(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
-    const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.debug(this._bindings(context ?? nestContext, meta), messageToString(message));
+    this._emit('debug', message, contextOrMeta, nestContext);
   }
 
   /** Maps to pino's 'trace' level. */
   verbose(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
-    const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.trace(this._bindings(context ?? nestContext, meta), messageToString(message));
+    this._emit('trace', message, contextOrMeta, nestContext);
   }
 
   fatal(message: unknown, contextOrMeta?: string | LogContext, nestContext?: string): void {
-    const { context, meta } = this._resolve(contextOrMeta);
-    this._pino.fatal(this._bindings(context ?? nestContext, meta), messageToString(message));
+    this._emit('fatal', message, contextOrMeta, nestContext);
   }
 
   /**

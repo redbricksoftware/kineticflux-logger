@@ -1529,6 +1529,140 @@ describe('KFLogger redactDeep robustness (LOGGER-PERF-001, LOGGER-PERF-002)', ()
   });
 });
 
+// ─── Cluster D: entry-point argument handling ─────────────────────────────────
+// LOGGER-SEC-012/013 (object message redaction), LOGGER-XUX-003 / LOGGER-BUG-004
+// (Error 2nd arg on non-error methods), LOGGER-BUG-005 (error first-arg
+// promotion with a 2nd arg), LOGGER-TEST-003 (3-arg NestJS error),
+// LOGGER-PERF-003/004 (level-enabled guard).
+describe('KFLogger entry-point argument handling', () => {
+  const capture = captureLogger;
+  const flushAsync = flush;
+
+  function makeAxiosError(): Error & Record<string, unknown> {
+    const e = new Error('Request failed with status code 401') as Error & Record<string, unknown>;
+    e.name = 'AxiosError';
+    e.isAxiosError = true;
+    e.config = {
+      url: 'https://api.vendor.com/x',
+      method: 'get',
+      headers: { Authorization: 'Bearer 2ND-ARG-SECRET', 'Content-Type': 'application/json' },
+    };
+    e.response = { status: 401, statusText: 'Unauthorized', data: { access_token: 'RESP-2ND-SECRET' } };
+    return e;
+  }
+
+  // LOGGER-SEC-012/013: an object passed in the MESSAGE slot (the pino-vs-NestJS
+  // arg-order trap) is redacted before being JSON.stringify'd into `msg`.
+  it('redacts credential fields in an object message before stringifying (LOGGER-SEC-012/013)', async () => {
+    const { logger, lines } = capture();
+    logger.info({ accessToken: 'MSG-LEAK', orgId: 'org-1', nested: { token: 'MSG-NESTED' } } as unknown as string);
+    await flushAsync();
+    const msg = field(lines()[0], 'msg') as string;
+    expect(msg).not.toContain('MSG-LEAK');
+    expect(msg).not.toContain('MSG-NESTED');
+    expect(msg).toContain('[REDACTED]');
+    expect(msg).toContain('org-1'); // non-secret survives
+  });
+
+  it('still stringifies a non-secret object message unchanged', async () => {
+    const { logger, lines } = capture();
+    logger.info({ code: 'E_X', n: 1 } as unknown as string);
+    await flushAsync();
+    expect(field(lines()[0], 'msg')).toBe('{"code":"E_X","n":1}');
+  });
+
+  // LOGGER-XUX-003 / LOGGER-BUG-004: an Error as the 2nd arg on warn/log/debug/
+  // verbose/fatal must be promoted to `err` (scrubbed), not spread as meta.
+  (['warn', 'log', 'debug', 'verbose', 'fatal'] as const).forEach((method) => {
+    it(`${method}(msg, AxiosError) promotes + scrubs the error instead of leaking headers (LOGGER-XUX-003)`, async () => {
+      const { logger, lines } = capture();
+      logger[method]('request failed', makeAxiosError() as unknown as never);
+      await flushAsync();
+      const serialized = JSON.stringify(lines()[0]);
+      expect(serialized).not.toContain('2ND-ARG-SECRET');
+      expect(serialized).not.toContain('RESP-2ND-SECRET');
+      // The error survived as diagnostics (not silently destroyed).
+      expect(field(lines()[0], 'err', 'message')).toBe('Request failed with status code 401');
+    });
+
+    it(`${method}(msg, plainError) preserves message + stack (not silently dropped) (LOGGER-BUG-004)`, async () => {
+      const { logger, lines } = capture();
+      logger[method]('something failed', new Error('boom-plain') as unknown as never);
+      await flushAsync();
+      expect(field(lines()[0], 'err', 'message')).toBe('boom-plain');
+      expect(typeof field(lines()[0], 'err', 'stack')).toBe('string');
+    });
+  });
+
+  // LOGGER-BUG-005: error(err, meta) / error(err, 'Ctx') must still promote the
+  // first-arg Error so stack + Axios scrub survive.
+  it('error(Error, meta) promotes the first-arg Error to err (LOGGER-BUG-005)', async () => {
+    const { logger, lines } = capture();
+    logger.error(new Error('boom'), { orgId: 'org-9' });
+    await flushAsync();
+    expect(field(lines()[0], 'err', 'message')).toBe('boom');
+    expect(typeof field(lines()[0], 'err', 'stack')).toBe('string');
+    expect(field(lines()[0], 'orgId')).toBe('org-9');
+  });
+
+  it('error(AxiosError, meta) promotes AND scrubs the first-arg error (LOGGER-BUG-005)', async () => {
+    const { logger, lines } = capture();
+    logger.error(makeAxiosError(), { orgId: 'org-9' });
+    await flushAsync();
+    expect(JSON.stringify(lines()[0])).not.toContain('2ND-ARG-SECRET');
+    expect(field(lines()[0], 'err', 'message')).toBe('Request failed with status code 401');
+    expect(field(lines()[0], 'orgId')).toBe('org-9');
+  });
+
+  it('error(Error, "Ctx") promotes the first-arg Error to err (LOGGER-BUG-005)', async () => {
+    const { logger, lines } = capture();
+    logger.error(new Error('ctx-boom'), 'SomeContext');
+    await flushAsync();
+    expect(field(lines()[0], 'err', 'message')).toBe('ctx-boom');
+    expect(typeof field(lines()[0], 'err', 'stack')).toBe('string');
+  });
+
+  // LOGGER-TEST-003: the canonical NestJS 3-arg forward from app.useLogger.
+  it('error(msg, stackString, contextString) — NestJS 3-arg form (LOGGER-TEST-003)', async () => {
+    const { logger, lines } = capture();
+    logger.error('boom', 'Error: boom\n    at Object.<anonymous>', 'ExceptionsHandler');
+    await flushAsync();
+    expect(field(lines()[0], 'msg')).toBe('boom');
+    expect(field(lines()[0], 'stack')).toContain('Error: boom');
+    expect(field(lines()[0], 'context')).toBe('ExceptionsHandler');
+  });
+
+  it('error(msg, Error, contextString) captures err + context (LOGGER-TEST-003)', async () => {
+    const { logger, lines } = capture();
+    logger.error('framework error', new Error('inner'), 'ExceptionsHandler');
+    await flushAsync();
+    expect(field(lines()[0], 'err', 'message')).toBe('inner');
+    expect(field(lines()[0], 'context')).toBe('ExceptionsHandler');
+  });
+
+  // LOGGER-PERF-003/004: a suppressed level must not do message serialization
+  // (or meta binding) — pino's disabled-level cost must be preserved.
+  it('does not serialize the message object for a suppressed level (LOGGER-PERF-003/004)', async () => {
+    const out: LogLine[] = [];
+    const dest = new Writable({
+      write(chunk: Buffer, _enc: string, cb: () => void) {
+        const t = chunk.toString().trim();
+        for (const line of t.split('\n')) { const s = line.trim(); if (s) { try { out.push(JSON.parse(s)); } catch { /* skip */ } } }
+        cb();
+      },
+    });
+    const logger = new KFLogger({ service: 'test', destination: dest, pretty: false, level: 'info' });
+    let touched = 0;
+    const msg: Record<string, unknown> = {};
+    Object.defineProperty(msg, 'field', { enumerable: true, get() { touched++; return 'v'; } });
+    logger.debug(msg as unknown as string);   // suppressed at level 'info'
+    logger.verbose(msg as unknown as string); // suppressed
+    await flushAsync();
+    expect(touched).toBe(0);
+    expect(out).toHaveLength(0);
+  });
+});
+
 describe('factory + module (L7)', () => {
   it('createLogger returns a KFLogger', () => {
     expect(createLogger({ service: 'x' })).toBeInstanceOf(KFLogger);

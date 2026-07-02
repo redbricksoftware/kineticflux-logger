@@ -152,7 +152,7 @@ This scrub applies wherever the error appears in the log object — not only at 
 
 ### Limits — what is NOT redacted
 
-**LIMIT 1 — message strings.** Redaction is key-based on structured fields only. Secrets embedded in the message string are **never scrubbed**:
+**LIMIT 1 — message strings.** Redaction is key-based on structured fields only. Secrets embedded in a **string** message are **never scrubbed**:
 
 ```ts
 // BAD — token appears in cleartext in the log output
@@ -161,6 +161,17 @@ logger.error(`OAuth failed, token=${accessToken}`);
 // GOOD — token is in a structured field and gets redacted
 logger.error('OAuth failed', { accessToken });
 ```
+
+An **object** passed in the message slot (the pino-vs-NestJS arg-order trap,
+`logger.info({ accessToken }, 'msg')`) IS deep-redacted before it is
+JSON-stringified into `msg` — a mis-ordered call cannot leak credential-shaped
+fields. Only literal string messages fall under LIMIT 1.
+
+**Error as the meta arg is promoted, not spread.** An `Error` passed as the
+second argument to `warn`/`log`/`debug`/`verbose`/`fatal` (or `error`) is routed
+to the scrubbing `err` serializer rather than spread as bindings — so an
+`AxiosError`'s headers are never leaked and a plain `Error`'s message/stack are
+never silently dropped.
 
 **LIMIT 2 — class instances.** `redactDeep` only walks plain objects (`Object.prototype` or null prototype) and arrays. A class instance — `Date`, `Buffer`, a raw TypeORM entity, a Node `IncomingMessage` — is passed through to pino **untouched**. A sensitive own-field embedded in a class instance (e.g. a TypeORM entity row with a `token` or `apiKey` column) is **NOT redacted**. **`Error` (and `AxiosError`) is the one exception**: an `Error` at any position is routed through the safe error serializer (AxiosError credential scrub + credential-shaped own-property redaction), so you may log errors directly.
 
