@@ -133,6 +133,8 @@ sessionToken    registrationToken
 - `request` (`ClientRequest` whose `_header` carries `Authorization`) — dropped entirely.
 - `config.url`, `config.method`, `response.status`, `response.statusText` — kept for diagnostics.
 
+This scrub applies wherever the error appears in the log object — not only at the top-level `err` key. An `AxiosError` logged under any other key (`{ error: err }`, `{ cause: err }`), nested (`{ ctx: { err } }`, `{ results: [{ err }] }`), or wrapped inside another `Error` (an error-valued own property such as `originalError`, or an `AggregateError`'s `errors`) is scrubbed the same way. Credential-shaped own properties attached to any `Error` (e.g. `Object.assign(new Error(), { token })`) are redacted too. (An error passed via `new Error(msg, { cause })` is safe because its message/stack are folded in as strings; the `cause`'s own `config` is never emitted.)
+
 ### Limits — what is NOT redacted
 
 **LIMIT 1 — message strings.** Redaction is key-based on structured fields only. Secrets embedded in the message string are **never scrubbed**:
@@ -145,7 +147,7 @@ logger.error(`OAuth failed, token=${accessToken}`);
 logger.error('OAuth failed', { accessToken });
 ```
 
-**LIMIT 2 — class instances.** `redactDeep` only walks plain objects (`Object.prototype` or null prototype) and arrays. A class instance — `Date`, `Buffer`, a raw TypeORM entity, a Node `IncomingMessage` — is passed through to pino **untouched**. A sensitive own-field embedded in a class instance (e.g. a TypeORM entity row with a `token` or `apiKey` column) is **NOT redacted**.
+**LIMIT 2 — class instances.** `redactDeep` only walks plain objects (`Object.prototype` or null prototype) and arrays. A class instance — `Date`, `Buffer`, a raw TypeORM entity, a Node `IncomingMessage` — is passed through to pino **untouched**. A sensitive own-field embedded in a class instance (e.g. a TypeORM entity row with a `token` or `apiKey` column) is **NOT redacted**. **`Error` (and `AxiosError`) is the one exception**: an `Error` at any position is routed through the safe error serializer (AxiosError credential scrub + credential-shaped own-property redaction), so you may log errors directly.
 
 ```ts
 // BAD — entity is a class instance; its `apiKey` field passes through unredacted

@@ -156,27 +156,41 @@ export const SENSITIVE_KEYS: ReadonlySet<string> = new Set(
  * inside arrays. Running this in `formatters.log` (which pino invokes on every
  * log object) closes all three gaps regardless of caller nesting depth.
  *
- * The `err` key is deliberately skipped: pino runs `formatters.log` BEFORE the
- * `err` serializer, so the value here is still a live `Error` instance. Copying
- * it into a plain object would strip the prototype and break stack-trace
- * serialization — the dedicated `err` serializer scrubs AxiosError credentials
- * instead. A WeakSet guards against circular references.
+ * Any `Error` encountered at ANY position is routed through
+ * `serializeErrorSafely` (scrubs AxiosError credentials, redacts
+ * credential-shaped own properties, and recurses into wrapped/aggregate errors).
+ * This is required because pino applies the dedicated `err` serializer to the
+ * TOP-LEVEL `err` key ONLY — an AxiosError under any other key, nested, or
+ * wrapped inside another Error would otherwise be JSON-stringified with
+ * `config.headers` (Authorization/Cookie) intact (LOGGER-SEC-001..004). The
+ * single top-level `err` Error is left live for that serializer by
+ * `formatters.log`; every other Error is scrubbed here. A WeakSet guards against
+ * circular references.
  */
 function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
   if (Array.isArray(value)) {
     return value.map((item) => redactDeep(item, seen)) as unknown as T;
   }
   if (value !== null && typeof value === 'object') {
-    // Only deep-walk PLAIN objects (and arrays, handled above). Class instances —
-    // Date, Buffer, Map, Set, RegExp, a raw IncomingMessage, TypeORM entities —
-    // are handed to pino's serializer untouched. Rebuilding them from Object.keys()
-    // corrupts them (Date -> {}, Buffer -> a byte-index blob) and, for a raw
-    // request object, deep-clones Node internals on every log line. (HIGH-1)
+    // Errors are class instances, but they are the one class we DO transform:
+    // route every Error (at any position) through the safe error serializer so
+    // AxiosError credentials, wrapped/aggregate errors, and credential-shaped own
+    // properties are scrubbed even though pino's `err` serializer only fires for
+    // the top-level `err` key. (LOGGER-SEC-001..004)
+    if (value instanceof Error) {
+      return serializeErrorSafely(value, seen) as unknown as T;
+    }
+    // Only deep-walk PLAIN objects (and arrays, handled above). Other class
+    // instances — Date, Buffer, Map, Set, RegExp, a raw IncomingMessage, TypeORM
+    // entities — are handed to pino's serializer untouched. Rebuilding them from
+    // Object.keys() corrupts them (Date -> {}, Buffer -> a byte-index blob) and,
+    // for a raw request object, deep-clones Node internals on every log line.
     //
-    // Tradeoff: a class instance carrying a sensitive OWN field (e.g. a raw TypeORM
-    // entity row with a `token`/`apiKey` column) now passes through UNREDACTED,
-    // since we no longer walk class instances. Contract: callers must log secrets
-    // only inside plain-object meta fields, never embedded in a class instance.
+    // Tradeoff: a non-Error class instance carrying a sensitive OWN field (e.g. a
+    // raw TypeORM entity row with a `token`/`apiKey` column) still passes through
+    // UNREDACTED. Contract: callers must log secrets only inside plain-object meta
+    // fields (or an Error's own props), never embedded in an arbitrary class
+    // instance.
     const proto = Object.getPrototypeOf(value as object);
     if (proto !== Object.prototype && proto !== null) {
       return value;
@@ -194,12 +208,13 @@ function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
     // LIMIT 3 in the README. Use Reflect.ownKeys here only if symbol fidelity is
     // ever required — not recommended for a log formatter.
     for (const key of Object.keys(source)) {
-      if (key === 'err' && source[key] instanceof Error) {
-        // Leave the live Error for the err serializer (runs after this hook).
-        // Only actual Error instances are exempted — plain objects at `err` are
-        // fully redacted like any other key (LOGGER-1).
-        out[key] = source[key];
-      } else if (SENSITIVE_KEYS.has(key.toLowerCase())) {
+      // A live Error (including one at a nested `err` key) is scrubbed by the
+      // Error branch above when redactDeep recurses into it — there is NO
+      // key-based exemption here. Exempting a nested `err` would leak an
+      // AxiosError's config.headers, since pino's `err` serializer only reaches
+      // the TOP-LEVEL `err` key. A plain object at `err` is redacted like any
+      // other key (LOGGER-1).
+      if (SENSITIVE_KEYS.has(key.toLowerCase())) {
         out[key] = REDACTED;
       } else {
         out[key] = redactDeep(source[key], seen);
@@ -315,6 +330,90 @@ function scrubAxiosError(err: Error & {
   return base;
 }
 
+/**
+ * Turn ANY Error into a fully-redacted plain-object projection.
+ *
+ * This is the single safe-error entry point, called from BOTH the top-level
+ * `err` serializer AND redactDeep (for Errors at any other position). It closes
+ * the gap that pino's `err` serializer applies only to the TOP-LEVEL `err` key,
+ * so an AxiosError logged anywhere else — under a different key, nested, or
+ * wrapped inside another Error / AggregateError — would otherwise be
+ * JSON-stringified with `config.headers` (Authorization/Cookie) and
+ * `response.data` (OAuth tokens) intact (LOGGER-SEC-001..004).
+ *
+ * It does three things beyond the previous top-level-only behavior:
+ *  1. AxiosError-shaped errors are scrubbed via `scrubAxiosError` (safe
+ *     config/response projections) regardless of where they appear.
+ *  2. Nested Errors — a wrapper's error-valued own property (e.g.
+ *     `originalError`) and `AggregateError.errors` — are re-serialized through
+ *     THIS function, so a nested AxiosError is scrubbed instead of dumped raw by
+ *     pino-std-serializers (which copies its config/headers verbatim).
+ *  3. Credential-shaped own properties on any Error (e.g.
+ *     `Object.assign(new Error(), { token })`) are redacted — the serializer
+ *     output is no longer emitted un-redacted.
+ *
+ * The caller-owned Error is never mutated: scrubbing happens on the serializer's
+ * plain-object output (and, for nested errors, on fresh projections). A shared
+ * WeakSet guards against cycles (AxiosError's config/request graph is circular).
+ */
+function serializeErrorSafely(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
+  if (!(value instanceof Error)) {
+    // Not an Error (e.g. the top-level `err` serializer running on an
+    // already-redacted non-Error value). Nothing error-specific to do.
+    return value;
+  }
+  const err = value;
+  if (seen.has(err)) return { type: err.name, message: '[Circular]' };
+  seen.add(err);
+
+  const isAxios = isAxiosLikeError(err);
+  // scrubAxiosError already emits SAFE, redacted config/response projections. The
+  // non-Axios path is spread into a PLAIN object so the loop below can rewrite it
+  // (pino-std-serializers returns a non-plain `pinoErrProto` object; its
+  // non-enumerable `raw` back-reference to the live error is dropped by the
+  // spread and never emitted).
+  const serialized: Record<string, unknown> = isAxios
+    ? scrubAxiosError(err)
+    : { ...(pino.stdSerializers.err(err as NodeJS.ErrnoException) as Record<string, unknown>) };
+
+  const live = err as unknown as Record<string, unknown>;
+
+  for (const key of Object.keys(serialized)) {
+    // Identity fields kept verbatim; `stack` is length-capped at the end.
+    if (key === 'type' || key === 'message' || key === 'stack') continue;
+    // The Axios scrub already produced redacted, diagnostic-only projections.
+    if (isAxios && (key === 'config' || key === 'response')) continue;
+
+    // pino-std-serializers maps `AggregateError.errors` → `aggregateErrors` via
+    // its RAW serializer (leaking any nested AxiosError). Re-derive from the LIVE
+    // array so each entry is scrubbed.
+    if (key === 'aggregateErrors' && Array.isArray(live.errors)) {
+      serialized[key] = (live.errors as unknown[]).map((e) =>
+        e instanceof Error ? serializeErrorSafely(e, seen) : redactDeep(e, seen),
+      );
+      continue;
+    }
+
+    const liveVal = live[key];
+    if (liveVal instanceof Error) {
+      // A wrapper/own Error property (e.g. `originalError`) whose raw config the
+      // std serializer copied verbatim — scrub it instead.
+      serialized[key] = serializeErrorSafely(liveVal, seen);
+    } else if (SENSITIVE_KEYS.has(key.toLowerCase())) {
+      // Credential-shaped own property attached to the Error.
+      serialized[key] = REDACTED;
+    } else {
+      serialized[key] = redactDeep(serialized[key], seen);
+    }
+  }
+
+  if (typeof serialized.stack === 'string') {
+    serialized.stack = capStack(serialized.stack);
+  }
+  seen.delete(err);
+  return serialized;
+}
+
 /** Coerce a log message to a string without collapsing objects to "[object Object]". */
 function messageToString(message: unknown): string {
   if (typeof message === 'string') return message;
@@ -369,22 +468,33 @@ function buildPino(options: KFLoggerOptions): PinoLogger {
       // Recursive credential redaction on every log object — censors
       // credential-shaped keys at the top level, at arbitrary nesting depth, and
       // inside arrays (logger.md HIGH-1, MED-L2). This is the single redaction
-      // source of truth. Runs before the `err` serializer, so the `err` key is
-      // left untouched here (see redactDeep).
-      log: (obj: Record<string, unknown>) => redactDeep(obj),
+      // source of truth.
+      //
+      // A live top-level `err` Error is the ONLY value left un-redacted here: it
+      // is handed to the dedicated `err` serializer, which pino runs AFTER this
+      // hook and ONLY for the top-level `err` key. Every OTHER value — including
+      // Errors under any other key, and a NESTED `err` — is redacted here (via
+      // redactDeep's Error branch), since pino's serializers never reach them
+      // (LOGGER-SEC-001..004). The rest of the object goes through the full
+      // redactDeep walk so top-level credential-shaped KEYS are censored too.
+      log: (obj: Record<string, unknown>) => {
+        if (obj.err instanceof Error) {
+          const { err, ...rest } = obj;
+          const redacted = redactDeep(rest);
+          redacted.err = err; // leave the live Error for the `err` serializer
+          return redacted;
+        }
+        return redactDeep(obj);
+      },
     },
     serializers: {
-      err: (err: NodeJS.ErrnoException) => {
-        // AxiosError-shaped errors leak config.headers.Authorization/Cookie and
-        // response.data tokens through stdSerializers — scrub them (logger.md HIGH-2).
-        const serialized = isAxiosLikeError(err)
-          ? scrubAxiosError(err)
-          : (pino.stdSerializers.err(err) as Record<string, unknown>);
-        if (typeof serialized.stack === 'string') {
-          serialized.stack = capStack(serialized.stack);
-        }
-        return serialized;
-      },
+      // The top-level `err` key. serializeErrorSafely scrubs AxiosError
+      // credentials, redacts credential-shaped own properties, recurses into
+      // wrapped/aggregate nested errors, and caps the stack (logger.md HIGH-2,
+      // LOGGER-SEC-001..004). The SAME function handles Errors at every other
+      // position via redactDeep, so scrubbing is consistent regardless of where
+      // an AxiosError is logged.
+      err: (err: NodeJS.ErrnoException) => serializeErrorSafely(err),
     },
   };
 

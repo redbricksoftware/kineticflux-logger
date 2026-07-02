@@ -1102,9 +1102,145 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     });
     logger.error('oops', err);
     await flushAsync();
-    // stdSerializers.err copies own props including config — verify scrub did NOT run
+    // stdSerializers.err copies own props including config, but the credential
+    // keys inside it must still be redacted by the deep-redaction pass — the
+    // scrub-specific projection (url/method only) does NOT run, yet the bearer
+    // must not survive (LOGGER-SEC-004).
     const serialized = lines()[0].err as Record<string, unknown>;
     expect(serialized).toHaveProperty('config');
+    expect(JSON.stringify(lines()[0])).not.toContain('Bearer TOKEN');
+    expect(JSON.stringify(lines()[0])).not.toContain('"AT"');
+  });
+});
+
+// ─── AxiosError credentials leak from EVERY position, not just top-level `err` ──
+// redactDeep short-circuits on any Error (class instance) and pino applies the
+// `err` serializer to the TOP-LEVEL `err` key ONLY. So an AxiosError under any
+// other key, nested under a nested `err`, or wrapped inside another Error /
+// AggregateError was serialized via its own-enumerable props (config.headers,
+// response.data) verbatim — leaking Authorization / Cookie / OAuth tokens.
+// These lock the leak closed at all four positions (LOGGER-SEC-001..004,
+// LOGGER-BUG-001, LOGGER-XUX-001, LOGGER-TEST-001).
+describe('KFLogger AxiosError scrub applies at ANY position (LOGGER-SEC-001..004)', () => {
+  const capture = captureLogger;
+  const flushAsync = flush;
+
+  function makeAxiosError(): Error & Record<string, unknown> {
+    const e = new Error('Request failed with status code 401') as Error & Record<string, unknown>;
+    e.name = 'AxiosError';
+    e.isAxiosError = true;
+    e.code = 'ERR_BAD_REQUEST';
+    e.config = {
+      url: 'https://api.vendor.com/oauth/token',
+      method: 'post',
+      headers: {
+        Authorization: 'Bearer LEAK-BEARER',
+        Cookie: 'sid=LEAK-COOKIE',
+        'Content-Type': 'application/json',
+      },
+      data: '{"client_secret":"LEAK-CLIENT"}',
+    };
+    e.response = {
+      status: 401,
+      statusText: 'Unauthorized',
+      data: { access_token: 'LEAK-AT', refresh_token: 'LEAK-RT', error: 'invalid_grant' },
+    };
+    return e;
+  }
+
+  function assertNoCredentials(line: LogLine): void {
+    const serialized = JSON.stringify(line);
+    expect(serialized).not.toContain('LEAK-BEARER');
+    expect(serialized).not.toContain('LEAK-COOKIE');
+    expect(serialized).not.toContain('LEAK-CLIENT');
+    expect(serialized).not.toContain('LEAK-AT');
+    expect(serialized).not.toContain('LEAK-RT');
+  }
+
+  // (a) AxiosError under a NON-`err` key (the `{ error: err }` vs `{ err }` typo class).
+  it('scrubs an AxiosError placed under a non-err key (error) — LOGGER-SEC-001 / LOGGER-BUG-001', async () => {
+    const { logger, lines } = capture();
+    logger.error('vendor call failed', { error: makeAxiosError(), orgId: 'org-1' });
+    await flushAsync();
+    assertNoCredentials(lines()[0]);
+    // Non-secret sibling context survives.
+    expect(field(lines()[0], 'orgId')).toBe('org-1');
+    // The error is still serialized (message + a safe diagnostic survive).
+    expect(field(lines()[0], 'error', 'message')).toBe('Request failed with status code 401');
+  });
+
+  it('scrubs an AxiosError placed under a non-err key (cause) — LOGGER-TEST-001', async () => {
+    const { logger, lines } = capture();
+    logger.info('x', { cause: makeAxiosError() });
+    await flushAsync();
+    assertNoCredentials(lines()[0]);
+  });
+
+  // (b) AxiosError nested under a nested `err` key (depth >= 1).
+  it('scrubs an AxiosError nested under a nested err key — LOGGER-SEC-002 / LOGGER-XUX-001', async () => {
+    const { logger, lines } = capture();
+    logger.error('vendor failed', { ctx: { err: makeAxiosError() } });
+    await flushAsync();
+    assertNoCredentials(lines()[0]);
+  });
+
+  it('scrubs an AxiosError nested inside an array of results — LOGGER-SEC-002', async () => {
+    const { logger, lines } = capture();
+    logger.log('batch done', { results: [{ err: makeAxiosError() }] });
+    await flushAsync();
+    assertNoCredentials(lines()[0]);
+  });
+
+  // (c) AxiosError wrapped inside another Error / AggregateError.
+  it('scrubs an AxiosError wrapped in an own property of another Error — LOGGER-SEC-003', async () => {
+    const { logger, lines } = capture();
+    const wrapped = Object.assign(new Error('sync failed'), { originalError: makeAxiosError() });
+    logger.error('sync failed', wrapped);
+    await flushAsync();
+    assertNoCredentials(lines()[0]);
+    // Wrapper diagnostics survive.
+    expect(field(lines()[0], 'err', 'message')).toBe('sync failed');
+  });
+
+  it('scrubs AxiosErrors inside an AggregateError.errors array — LOGGER-SEC-003', async () => {
+    const { logger, lines } = capture();
+    const agg = new AggregateError([makeAxiosError(), makeAxiosError()], 'all vendor calls failed');
+    logger.error('aggregate failure', agg);
+    await flushAsync();
+    assertNoCredentials(lines()[0]);
+  });
+
+  it('scrubs an AxiosError attached as an Error cause under a non-err key — LOGGER-SEC-003', async () => {
+    const { logger, lines } = capture();
+    const wrapped = new Error('wrapper', { cause: makeAxiosError() });
+    logger.error('failed', { failure: wrapped });
+    await flushAsync();
+    assertNoCredentials(lines()[0]);
+  });
+
+  // (d) Credential-shaped own properties on a plain (non-Axios) Error.
+  it('redacts credential-shaped own properties on a plain Error at the err key — LOGGER-SEC-004', async () => {
+    const { logger, lines } = capture();
+    const err = Object.assign(new Error('boom'), { token: 'OWN-TOKEN', apiKey: 'OWN-APIKEY', orgId: 'org-9' });
+    logger.error('enriched error', err);
+    await flushAsync();
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('OWN-TOKEN');
+    expect(serialized).not.toContain('OWN-APIKEY');
+    expect(field(lines()[0], 'err', 'token')).toBe('[REDACTED]');
+    expect(field(lines()[0], 'err', 'apiKey')).toBe('[REDACTED]');
+    // Non-secret own property and message survive.
+    expect(field(lines()[0], 'err', 'orgId')).toBe('org-9');
+    expect(field(lines()[0], 'err', 'message')).toBe('boom');
+  });
+
+  it('redacts credential-shaped own properties on a plain Error under a non-err key — LOGGER-SEC-004', async () => {
+    const { logger, lines } = capture();
+    const err = Object.assign(new Error('boom'), { password: 'OWN-PASSWORD' });
+    logger.error('enriched error', { failure: err });
+    await flushAsync();
+    expect(JSON.stringify(lines()[0])).not.toContain('OWN-PASSWORD');
+    expect(field(lines()[0], 'failure', 'password')).toBe('[REDACTED]');
   });
 });
 
