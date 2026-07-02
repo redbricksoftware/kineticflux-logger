@@ -2,7 +2,12 @@ import { Writable } from 'node:stream';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { KFLogger, shouldUsePretty, SENSITIVE_KEYS as SENSITIVE_KEYS_SET } from '../src/kfLogger.js';
+import {
+  KFLogger,
+  shouldUsePretty,
+  SENSITIVE_KEYS as SENSITIVE_KEYS_SET,
+  CREDENTIAL_HEADER_NAMES as CREDENTIAL_HEADER_NAMES_SET,
+} from '../src/kfLogger.js';
 import { KFLoggerMock } from '../src/kfLogger.mock.js';
 import { KFLoggerModule } from '../src/kfLogger.module.js';
 import { createLogger } from '../src/createLogger.js';
@@ -1241,6 +1246,92 @@ describe('KFLogger AxiosError scrub applies at ANY position (LOGGER-SEC-001..004
     await flushAsync();
     expect(JSON.stringify(lines()[0])).not.toContain('OWN-PASSWORD');
     expect(field(lines()[0], 'failure', 'password')).toBe('[REDACTED]');
+  });
+});
+
+// ─── Cluster A: key coverage — SENSITIVE_KEYS twins + CREDENTIAL_HEADER_NAMES ──
+// LOGGER-SEC-005/006/007, LOGGER-XUX-002, LOGGER-TEST-002. Redaction was
+// exact-match only (private_key != privateKey) and CREDENTIAL_HEADER_NAMES was
+// not a subset of SENSITIVE_KEYS, so plain-meta header dicts leaked. Matching is
+// now separator-insensitive and the two sets are unified.
+describe('KFLogger key coverage (LOGGER-SEC-005/006/007, XUX-002, TEST-002)', () => {
+  const capture = captureLogger;
+  const flushAsync = flush;
+
+  // LOGGER-SEC-006/007: snake_case / camelCase twins + previously-missing keys
+  // are all redacted from plain-object meta, at any depth.
+  const twinKeys = [
+    'private_key', 'privateKey',
+    'session_token', 'sessionToken',
+    'signing_secret', 'signingSecret',
+    'registration_token', 'registrationToken',
+    'id_token', 'idToken',
+    'authToken', 'auth_token',
+    'apiSecret', 'api_secret',
+    'webhookSecret', 'webhook_secret',
+    'bearerToken',
+    'x-goog-api-key',
+  ];
+  twinKeys.forEach((k) => {
+    it(`redacts the credential-key variant "${k}" in plain meta`, async () => {
+      const { logger, lines } = capture();
+      logger.warn('vendor call', { creds: { [k]: 'TWIN-SECRET-VALUE' } });
+      await flushAsync();
+      expect(field(lines()[0], 'creds', k)).toBe('[REDACTED]');
+      expect(JSON.stringify(lines()[0])).not.toContain('TWIN-SECRET-VALUE');
+    });
+  });
+
+  // LOGGER-SEC-005 / LOGGER-XUX-002: x-auth-token and authentication existed only
+  // in CREDENTIAL_HEADER_NAMES (AxiosError path). A plain-meta headers dict
+  // carrying them must now also be redacted.
+  it('redacts x-auth-token and authentication from a plain-object headers dict', async () => {
+    const { logger, lines } = capture();
+    logger.warn('bigcommerce 403', {
+      headers: { 'x-auth-token': 'BC-STORE-TOKEN', authentication: 'AUTHN-SECRET' },
+    });
+    await flushAsync();
+    expect(field(lines()[0], 'headers', 'x-auth-token')).toBe('[REDACTED]');
+    expect(field(lines()[0], 'headers', 'authentication')).toBe('[REDACTED]');
+    expect(JSON.stringify(lines()[0])).not.toContain('BC-STORE-TOKEN');
+    expect(JSON.stringify(lines()[0])).not.toContain('AUTHN-SECRET');
+  });
+
+  // LOGGER-TEST-002 / LOGGER-SEC-005: CREDENTIAL_HEADER_NAMES is now exported and
+  // a strict subset of the deep-redaction set — every header name it lists is
+  // redacted from plain-object meta (the drift-proof guarantee SENSITIVE_KEYS has).
+  it('every CREDENTIAL_HEADER_NAMES entry is redacted from plain-object meta (subset lock)', async () => {
+    for (const header of CREDENTIAL_HEADER_NAMES_SET) {
+      const { logger, lines } = capture();
+      logger.warn('req diag', { headers: { [header]: 'HEADER-DRIFT-SECRET' } });
+      await flushAsync();
+      expect(field(lines()[0], 'headers', header)).toBe('[REDACTED]');
+      expect(JSON.stringify(lines()[0])).not.toContain('HEADER-DRIFT-SECRET');
+    }
+  });
+
+  // LOGGER-TEST-002: every credential header is scrubbed on the class-instance
+  // AxiosError path (logger-01-F1), not only the 4 that had ad-hoc specs.
+  it('every CREDENTIAL_HEADER_NAMES entry is scrubbed on a class-instance AxiosError header', async () => {
+    class FakeAxiosHeaders {
+      [key: string]: unknown;
+      constructor(init: Record<string, unknown>) { Object.assign(this, init); }
+    }
+    for (const header of CREDENTIAL_HEADER_NAMES_SET) {
+      const { logger, lines } = capture();
+      const e = new Error('Request failed with status code 401') as Error & Record<string, unknown>;
+      e.name = 'AxiosError';
+      e.isAxiosError = true;
+      e.config = {
+        url: 'https://api.vendor.com/x',
+        method: 'get',
+        headers: new FakeAxiosHeaders({ [header]: 'AXIOS-HEADER-SECRET', 'Content-Type': 'application/json' }),
+      };
+      e.response = { status: 401, statusText: 'Unauthorized', data: { error: 'x' } };
+      logger.error('vendor 401', e);
+      await flushAsync();
+      expect(JSON.stringify(lines()[0])).not.toContain('AXIOS-HEADER-SECRET');
+    }
   });
 });
 

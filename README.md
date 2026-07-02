@@ -114,15 +114,29 @@ Pretty output is determined by `shouldUsePretty(options)`:
 
 ### Redacted keys
 
-The following keys are replaced with `[REDACTED]` at **any depth**, case-insensitively, inside objects and arrays — in call meta AND in `child()` bindings:
+The following keys are replaced with `[REDACTED]` at **any depth**, inside objects
+and arrays — in call meta AND in `child()` bindings. Matching is
+**separator- and case-insensitive**: `-` and `_` are stripped and the key is
+lowercased before comparison, so `private_key`, `privateKey`, and `private-key`
+all match the same entry (no camel/snake/kebab twin can drift):
 
 ```
 authorization   password        token           secret
 apiKey          api_key         cookie          set-cookie
 clientSecret    client_secret   refreshToken    refresh_token
 accessToken     access_token    signingSecret   privateKey
-sessionToken    registrationToken
+sessionToken    registrationToken               proxy-authorization
+x-api-key       x-amz-security-token            x-functions-key
+credentials     passwd          pwd
+idToken         authToken       apiSecret       webhookSecret
+bearerToken
 ```
+
+The always-credential HTTP **header** names (`authorization`, `cookie`,
+`set-cookie`, `x-api-key`, `x-auth-token`, `x-goog-api-key`, `api-key`,
+`authentication`, `proxy-authorization`) are a strict **subset** of this set, so
+a headers dict carrying any of them is redacted from ordinary plain-object meta,
+not only inside the `AxiosError` header projection.
 
 ### AxiosError scrubbing
 

@@ -77,24 +77,27 @@ function boundResponseData(redacted: unknown): unknown {
 }
 
 /**
- * Credential-bearing HTTP header names stripped by scrubAxiosError.
- * Compared case-insensitively against the normalized (lowercased) key.
+ * Credential-bearing HTTP header names. These carry live credentials on
+ * outbound axios requests and MUST be deleted even when config.headers is a
+ * class instance (e.g. axios 1.x AxiosHeaders) whose prototype !==
+ * Object.prototype — which causes redactDeep to short-circuit and return the
+ * object untouched (logger-01-F1).
  *
- * These headers carry live credentials on outbound axios requests and MUST be
- * deleted even when config.headers is a class instance (e.g. axios 1.x
- * AxiosHeaders) whose prototype !== Object.prototype — which causes redactDeep
- * to short-circuit and return the object untouched (logger-01-F1).
- *
- * Intentionally narrower than SENSITIVE_KEYS: covers only HTTP header names
- * that are ALWAYS credential-bearing. SENSITIVE_KEYS handles arbitrary payload
- * keys (token, secret, apiKey …) via deep-walk redaction on plain objects.
+ * This set is a documented, always-credential HTTP-header list. It is unioned
+ * into SENSITIVE_KEYS_NORMALIZED (below), so it is a STRICT SUBSET of the
+ * deep-redaction key set — a header name here is redacted from ordinary
+ * plain-object meta as well as from the AxiosError header projection
+ * (LOGGER-SEC-005, LOGGER-XUX-002). Exported so tests can parameterize over the
+ * production set and lock it against drift, mirroring SENSITIVE_KEYS
+ * (LOGGER-TEST-002). @internal
  */
-const CREDENTIAL_HEADER_NAMES: ReadonlySet<string> = new Set([
+export const CREDENTIAL_HEADER_NAMES: ReadonlySet<string> = new Set([
   'authorization',
   'cookie',
   'set-cookie',
   'x-api-key',
   'x-auth-token',    // BigCommerce store API token (X-Auth-Token), and similar
+  'x-goog-api-key',  // Google API key header
   'api-key',         // defense-in-depth: generic API key header pattern
   'authentication',  // defense-in-depth: non-standard auth header variant
   'proxy-authorization',
@@ -144,8 +147,45 @@ export const SENSITIVE_KEYS: ReadonlySet<string> = new Set(
     'credentials',
     'passwd',
     'pwd',
+    // LOGGER-SEC-006/007: names previously missed entirely (no camel/snake twin
+    // in the set). snake_case twins of the entries above (private_key,
+    // session_token, signing_secret, registration_token) are covered by the
+    // separator-insensitive normalization below, so they are NOT listed again.
+    'idToken',        // OIDC id_token (Google/Azure AD token-endpoint responses)
+    'authToken',      // generic auth token field name
+    'apiSecret',      // paired API secret (distinct from bare `secret`)
+    'webhookSecret',  // HMAC webhook signing secret
+    'bearerToken',    // explicit bearer token field
   ].map((k) => k.toLowerCase()),
 );
+
+/**
+ * Normalize a key for credential matching: lowercase and strip `-`/`_`
+ * separators. This collapses snake_case, camelCase, and kebab-case twins to one
+ * canonical form so `private_key`, `privateKey`, and `private-key` all match the
+ * same entry — closing the exact-match drift the audit flagged (LOGGER-SEC-006,
+ * LOGGER-SEC-007). Matching stays key-name-based (never value-based).
+ */
+function normalizeKey(key: string): string {
+  return key.toLowerCase().replace(/[-_]/g, '');
+}
+
+/**
+ * The redaction membership set, normalized. Built from BOTH SENSITIVE_KEYS and
+ * CREDENTIAL_HEADER_NAMES, so CREDENTIAL_HEADER_NAMES is a strict subset — a
+ * credential HTTP-header name is redacted from ordinary plain-object meta too,
+ * not only inside the AxiosError header projection (LOGGER-SEC-005,
+ * LOGGER-XUX-002). Twins collapse via normalizeKey, so this set can never drift
+ * on casing/separator style again.
+ */
+const SENSITIVE_KEYS_NORMALIZED: ReadonlySet<string> = new Set(
+  [...SENSITIVE_KEYS, ...CREDENTIAL_HEADER_NAMES].map(normalizeKey),
+);
+
+/** True when a key name is credential-shaped (separator/case-insensitive). */
+function isSensitiveKey(key: string): boolean {
+  return SENSITIVE_KEYS_NORMALIZED.has(normalizeKey(key));
+}
 
 /**
  * Recursively walk a log object and censor any value whose key matches
@@ -214,7 +254,7 @@ function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
       // AxiosError's config.headers, since pino's `err` serializer only reaches
       // the TOP-LEVEL `err` key. A plain object at `err` is redacted like any
       // other key (LOGGER-1).
-      if (SENSITIVE_KEYS.has(key.toLowerCase())) {
+      if (isSensitiveKey(key)) {
         out[key] = REDACTED;
       } else {
         out[key] = redactDeep(source[key], seen);
@@ -292,9 +332,12 @@ function scrubAxiosError(err: Error & {
     if (config.headers && typeof config.headers === 'object') {
       // Spread to plain dict (handles AxiosHeaders and any other class instance).
       const plainHeaders: Record<string, unknown> = { ...(config.headers as Record<string, unknown>) };
-      // Explicit credential-header deletion (case-insensitive) — primary defense.
+      // Explicit credential-header deletion — primary defense. Uses the unified
+      // sensitive-key test (separator/case-insensitive), so every credential
+      // header name (Authorization, x-api-key, x-auth-token, x-goog-api-key, …)
+      // is deleted here even before redactDeep's backstop walk.
       for (const key of Object.keys(plainHeaders)) {
-        if (CREDENTIAL_HEADER_NAMES.has(key.toLowerCase())) {
+        if (isSensitiveKey(key)) {
           plainHeaders[key] = REDACTED;
         }
       }
@@ -399,7 +442,7 @@ function serializeErrorSafely(value: unknown, seen: WeakSet<object> = new WeakSe
       // A wrapper/own Error property (e.g. `originalError`) whose raw config the
       // std serializer copied verbatim — scrub it instead.
       serialized[key] = serializeErrorSafely(liveVal, seen);
-    } else if (SENSITIVE_KEYS.has(key.toLowerCase())) {
+    } else if (isSensitiveKey(key)) {
       // Credential-shaped own property attached to the Error.
       serialized[key] = REDACTED;
     } else {
