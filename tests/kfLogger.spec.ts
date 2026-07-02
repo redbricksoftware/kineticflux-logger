@@ -2,6 +2,8 @@ import { Writable } from 'node:stream';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import axios from 'axios';
+import type { InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 import {
   KFLogger,
   shouldUsePretty,
@@ -1660,6 +1662,76 @@ describe('KFLogger entry-point argument handling', () => {
     await flushAsync();
     expect(touched).toBe(0);
     expect(out).toHaveLength(0);
+  });
+});
+
+// ─── Cluster E: real axios AxiosHeaders/AxiosError (LOGGER-TEST-004) ───────────
+// The class-instance header scrub (logger-01-F1) was verified only against a
+// hand-rolled FakeAxiosHeaders. This exercises it against the REAL axios 1.x
+// AxiosHeaders + AxiosError so an upstream change to their internals (headers
+// moved behind a Symbol/accessor, own-property layout change) can't leave the
+// security fix green while production leaks or drops diagnostics.
+describe('KFLogger real-axios credential scrub (LOGGER-TEST-004)', () => {
+  const capture = captureLogger;
+  const flushAsync = flush;
+  const { AxiosError, AxiosHeaders } = axios;
+
+  function realAxiosError(): Error {
+    const headers = new AxiosHeaders();
+    headers.set('Authorization', 'Bearer REAL-AXIOS-BEARER');
+    headers.set('X-Api-Key', 'REAL-AXIOS-KEY');
+    headers.set('Cookie', 'sid=REAL-AXIOS-COOKIE');
+    headers.set('Content-Type', 'application/json');
+    const config = {
+      url: 'https://api.vendor.com/oauth/token?api_key=REAL-QS-KEY',
+      method: 'post',
+      headers,
+    } as unknown as InternalAxiosRequestConfig;
+    const response = {
+      status: 401,
+      statusText: 'Unauthorized',
+      headers: new AxiosHeaders(),
+      config,
+      data: { access_token: 'REAL-AXIOS-AT', refresh_token: 'REAL-AXIOS-RT' },
+    } as unknown as AxiosResponse;
+    return new AxiosError('Request failed with status code 401', 'ERR_BAD_REQUEST', config, {}, response);
+  }
+
+  it('scrubs a real AxiosError (headers, url query cred, response tokens) at the err key', async () => {
+    const { logger, lines } = capture();
+    logger.error('vendor oauth failed', realAxiosError());
+    await flushAsync();
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('REAL-AXIOS-BEARER');
+    expect(serialized).not.toContain('REAL-AXIOS-KEY');
+    expect(serialized).not.toContain('REAL-AXIOS-COOKIE');
+    expect(serialized).not.toContain('REAL-AXIOS-AT');
+    expect(serialized).not.toContain('REAL-AXIOS-RT');
+    expect(serialized).not.toContain('REAL-QS-KEY');
+    // Diagnostics survive the scrub.
+    expect(field(lines()[0], 'err', 'message')).toBe('Request failed with status code 401');
+    expect(field(lines()[0], 'err', 'response', 'status')).toBe(401);
+    expect(field(lines()[0], 'err', 'config', 'headers', 'Content-Type')).toBe('application/json');
+  });
+
+  it('scrubs a real AxiosError promoted from the meta slot (warn spread path)', async () => {
+    const { logger, lines } = capture();
+    logger.warn('vendor call failed', realAxiosError() as unknown as never);
+    await flushAsync();
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('REAL-AXIOS-BEARER');
+    expect(serialized).not.toContain('REAL-AXIOS-AT');
+    expect(field(lines()[0], 'err', 'message')).toBe('Request failed with status code 401');
+  });
+
+  it('scrubs a real AxiosError nested under a non-err key', async () => {
+    const { logger, lines } = capture();
+    logger.error('batch failed', { failures: [{ cause: realAxiosError() }] });
+    await flushAsync();
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('REAL-AXIOS-BEARER');
+    expect(serialized).not.toContain('REAL-AXIOS-AT');
+    expect(serialized).not.toContain('REAL-QS-KEY');
   });
 });
 
