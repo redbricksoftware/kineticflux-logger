@@ -1335,6 +1335,70 @@ describe('KFLogger key coverage (LOGGER-SEC-005/006/007, XUX-002, TEST-002)', ()
   });
 });
 
+// ─── Cluster B: redactDeep robustness — depth cap + DAG memoization ───────────
+// LOGGER-PERF-001 (deep nesting threw RangeError out of the log call) and
+// LOGGER-PERF-002 (shared subtrees re-walked once per reference path →
+// exponential CPU/allocation on DAG-shaped meta).
+describe('KFLogger redactDeep robustness (LOGGER-PERF-001, LOGGER-PERF-002)', () => {
+  const capture = captureLogger;
+  const flushAsync = flush;
+
+  it('does not throw on deeply nested meta and truncates at the depth cap (LOGGER-PERF-001)', async () => {
+    const { logger, lines } = capture();
+    // Far deeper than the uncapped recursion could survive (RangeError class).
+    let deep: Record<string, unknown> = { bottom: 'DEEP-BOTTOM-SECRET' };
+    for (let i = 0; i < 20000; i++) deep = { child: deep };
+    expect(() => { logger.log('deep meta', { deep }); }).not.toThrow();
+    await flushAsync();
+    expect(lines()).toHaveLength(1);
+    expect(JSON.stringify(lines()[0])).toContain('[Truncated: max depth]');
+    // The bottom is below the cap, so it is cut off (never serialized).
+    expect(JSON.stringify(lines()[0])).not.toContain('DEEP-BOTTOM-SECRET');
+  });
+
+  it('still redacts a secret above the depth cap on deeply nested meta', async () => {
+    const { logger, lines } = capture();
+    let deep: Record<string, unknown> = { leaf: 'x' };
+    for (let i = 0; i < 5000; i++) deep = { child: deep };
+    logger.log('deep with shallow secret', { token: 'SHALLOW-SECRET', deep });
+    await flushAsync();
+    expect(field(lines()[0], 'token')).toBe('[REDACTED]');
+    expect(JSON.stringify(lines()[0])).not.toContain('SHALLOW-SECRET');
+  });
+
+  it('walks each distinct object once on DAG-shaped meta — no exponential re-walk (LOGGER-PERF-002)', async () => {
+    const { logger } = capture();
+    // A shared leaf reached via 2^12 reference paths. With the old pop-from-seen
+    // walk, redactDeep re-reads the leaf once per path (2^12 = 4096 reads). With
+    // memoization it is walked once.
+    const leaf: Record<string, unknown> = {};
+    let reads = 0;
+    Object.defineProperty(leaf, 'data', {
+      enumerable: true,
+      configurable: true,
+      get() { reads++; return 'leaf-value'; },
+    });
+    let node: Record<string, unknown> = leaf;
+    for (let i = 0; i < 12; i++) node = { a: node, b: node };
+    logger.log('dag meta', { root: node });
+    await flushAsync();
+    // Memoized: the shared leaf is read a small constant number of times, not 2^12.
+    expect(reads).toBeLessThanOrEqual(2);
+  });
+
+  it('preserves redaction correctness on a diamond (shared but non-cyclic) subtree', async () => {
+    const { logger, lines } = capture();
+    const shared: Record<string, unknown> = { token: 'DIAMOND-SECRET', label: 'shared' };
+    logger.log('diamond', { left: shared, right: shared });
+    await flushAsync();
+    expect(field(lines()[0], 'left', 'token')).toBe('[REDACTED]');
+    expect(field(lines()[0], 'right', 'token')).toBe('[REDACTED]');
+    expect(field(lines()[0], 'left', 'label')).toBe('shared');
+    expect(field(lines()[0], 'right', 'label')).toBe('shared');
+    expect(JSON.stringify(lines()[0])).not.toContain('DIAMOND-SECRET');
+  });
+});
+
 describe('factory + module (L7)', () => {
   it('createLogger returns a KFLogger', () => {
     expect(createLogger({ service: 'x' })).toBeInstanceOf(KFLogger);

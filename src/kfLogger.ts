@@ -188,6 +188,47 @@ function isSensitiveKey(key: string): boolean {
 }
 
 /**
+ * Max recursion depth for redactDeep. Beyond this the remainder is replaced with
+ * a marker instead of recursing further. pino runs redactDeep synchronously
+ * inside `formatters.log` with no try/catch, so an uncapped walk of deeply
+ * nested caller meta — or a JSON.parse'd vendor error body (response.data) —
+ * would throw `RangeError: Maximum call stack size exceeded` OUT of the log call
+ * (i.e. out of the caller's error-handling path). Capping fails safe.
+ * (LOGGER-PERF-001)
+ */
+const MAX_REDACT_DEPTH = 100;
+
+/**
+ * Total node budget per top-level redactDeep walk. A hard backstop against
+ * pathologically large (very wide) meta objects; once exceeded, further nodes
+ * are replaced with a marker. Well above any legitimate log payload.
+ */
+const MAX_REDACT_NODES = 100_000;
+
+const TRUNCATED_DEPTH = '[Truncated: max depth]';
+const TRUNCATED_NODES = '[Truncated: max nodes]';
+const CIRCULAR = '[Circular]';
+
+/**
+ * Per-walk redaction state. `seen` tracks the objects currently ON the recursion
+ * stack (cycle detection). `memo` holds the fully-redacted output for every
+ * source object already walked, so a subtree shared through many reference paths
+ * (DAG-shaped meta) is walked ONCE instead of once per path — the fix for the
+ * exponential re-walk (LOGGER-PERF-002). A fresh ctx is created per top-level
+ * log line, so nothing leaks across calls.
+ */
+interface RedactCtx {
+  seen: WeakSet<object>;
+  memo: WeakMap<object, unknown>;
+  nodes: { n: number };
+  depth: number;
+}
+
+function newRedactCtx(): RedactCtx {
+  return { seen: new WeakSet(), memo: new WeakMap(), nodes: { n: 0 }, depth: 0 };
+}
+
+/**
  * Recursively walk a log object and censor any value whose key matches
  * SENSITIVE_KEYS (case-insensitive), at any depth and through arrays.
  *
@@ -207,9 +248,19 @@ function isSensitiveKey(key: string): boolean {
  * `formatters.log`; every other Error is scrubbed here. A WeakSet guards against
  * circular references.
  */
-function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
+function redactDeep<T>(value: T, ctx: RedactCtx = newRedactCtx()): T {
   if (Array.isArray(value)) {
-    return value.map((item) => redactDeep(item, seen)) as unknown as T;
+    const arr = value as unknown as object;
+    if (ctx.memo.has(arr)) return ctx.memo.get(arr) as T;          // shared subtree
+    if (ctx.depth >= MAX_REDACT_DEPTH) return TRUNCATED_DEPTH as unknown as T;
+    if (ctx.seen.has(arr)) return CIRCULAR as unknown as T;        // cycle
+    if (ctx.nodes.n++ >= MAX_REDACT_NODES) return TRUNCATED_NODES as unknown as T;
+    ctx.seen.add(arr);
+    const childCtx: RedactCtx = { ...ctx, depth: ctx.depth + 1 };
+    const out = value.map((item) => redactDeep(item, childCtx));
+    ctx.seen.delete(arr);
+    ctx.memo.set(arr, out);
+    return out as unknown as T;
   }
   if (value !== null && typeof value === 'object') {
     // Errors are class instances, but they are the one class we DO transform:
@@ -218,7 +269,7 @@ function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
     // properties are scrubbed even though pino's `err` serializer only fires for
     // the top-level `err` key. (LOGGER-SEC-001..004)
     if (value instanceof Error) {
-      return serializeErrorSafely(value, seen) as unknown as T;
+      return serializeErrorSafely(value, ctx) as unknown as T;
     }
     // Only deep-walk PLAIN objects (and arrays, handled above). Other class
     // instances — Date, Buffer, Map, Set, RegExp, a raw IncomingMessage, TypeORM
@@ -235,13 +286,24 @@ function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
     if (proto !== Object.prototype && proto !== null) {
       return value;
     }
-    // Cycle hit (the object is an ancestor of itself): return a marker, NOT the
-    // raw object — emitting the original here would bypass redaction of its
-    // sensitive keys.
-    if (seen.has(value as object)) return '[Circular]' as unknown as T;
-    seen.add(value as object);
+    const obj = value as object;
+    // A shared (non-cyclic) subtree already walked on another reference path:
+    // reuse the memoized output. Walking each distinct object once turns the
+    // former O(2^paths) DAG blow-up into O(nodes) (LOGGER-PERF-002). Checked
+    // before the cycle test so a diamond isn't misread as a cycle.
+    if (ctx.memo.has(obj)) return ctx.memo.get(obj) as T;
+    // Depth/node caps: fail safe instead of throwing RangeError out of the log
+    // call on pathologically deep/large meta (LOGGER-PERF-001).
+    if (ctx.depth >= MAX_REDACT_DEPTH) return TRUNCATED_DEPTH as unknown as T;
+    // Cycle hit (the object is an ancestor of itself, still on the stack): return
+    // a marker, NOT the raw object — emitting the original would bypass redaction
+    // of its sensitive keys.
+    if (ctx.seen.has(obj)) return CIRCULAR as unknown as T;
+    if (ctx.nodes.n++ >= MAX_REDACT_NODES) return TRUNCATED_NODES as unknown as T;
+    ctx.seen.add(obj);
     const source = value as Record<string, unknown>;
     const out: Record<string, unknown> = {};
+    const childCtx: RedactCtx = { ...ctx, depth: ctx.depth + 1 };
     // NOTE (logger-01-F7): we rebuild plain objects from Object.keys(), so
     // symbol-keyed and non-enumerable own properties are dropped from the log
     // output. Harmless for JSON-ish meta (string, enumerable keys); documented as
@@ -257,12 +319,13 @@ function redactDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
       if (isSensitiveKey(key)) {
         out[key] = REDACTED;
       } else {
-        out[key] = redactDeep(source[key], seen);
+        out[key] = redactDeep(source[key], childCtx);
       }
     }
-    // Pop after walking the subtree so a legitimately-shared (non-cyclic)
-    // sibling object isn't mistaken for a cycle.
-    seen.delete(value as object);
+    // Pop from the stack, then memoize so future reference paths to this exact
+    // object reuse the output instead of re-walking it.
+    ctx.seen.delete(obj);
+    ctx.memo.set(obj, out);
     return out as unknown as T;
   }
   return value;
@@ -303,7 +366,7 @@ function isAxiosLikeError(err: unknown): err is Error & {
 function scrubAxiosError(err: Error & {
   config?: Record<string, unknown>;
   response?: Record<string, unknown>;
-}): Record<string, unknown> {
+}, ctx: RedactCtx = newRedactCtx()): Record<string, unknown> {
   const base = pino.stdSerializers.err(err as NodeJS.ErrnoException) as Record<string, unknown>;
 
   // Drop the raw config/response that stdSerializers eagerly copied...
@@ -342,7 +405,7 @@ function scrubAxiosError(err: Error & {
         }
       }
       // Deep-walk the plain dict as a backstop for any other sensitive fields.
-      safeConfig.headers = redactDeep(plainHeaders);
+      safeConfig.headers = redactDeep(plainHeaders, ctx);
     }
     // config.data is the request body — may carry client_secret/credentials. Drop it.
     base.config = safeConfig;
@@ -365,7 +428,7 @@ function scrubAxiosError(err: Error & {
       safeResponse.data =
         typeof response.data === 'string'
           ? REDACTED
-          : boundResponseData(redactDeep(response.data));
+          : boundResponseData(redactDeep(response.data, ctx));
     }
     base.response = safeResponse;
   }
@@ -399,15 +462,21 @@ function scrubAxiosError(err: Error & {
  * plain-object output (and, for nested errors, on fresh projections). A shared
  * WeakSet guards against cycles (AxiosError's config/request graph is circular).
  */
-function serializeErrorSafely(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
+function serializeErrorSafely(value: unknown, ctx: RedactCtx = newRedactCtx()): unknown {
   if (!(value instanceof Error)) {
     // Not an Error (e.g. the top-level `err` serializer running on an
     // already-redacted non-Error value). Nothing error-specific to do.
     return value;
   }
   const err = value;
-  if (seen.has(err)) return { type: err.name, message: '[Circular]' };
-  seen.add(err);
+  // Depth guard: a pathologically deep wrapped-error chain must not overflow the
+  // stack out of the log call (LOGGER-PERF-001).
+  if (ctx.depth >= MAX_REDACT_DEPTH) return { type: err.name, message: TRUNCATED_DEPTH };
+  if (ctx.seen.has(err)) return { type: err.name, message: CIRCULAR };
+  ctx.seen.add(err);
+  // Nested errors and own-property walks recurse one level deeper so the depth
+  // cap actually bounds an error chain / wrapped graph.
+  const childCtx: RedactCtx = { ...ctx, depth: ctx.depth + 1 };
 
   const isAxios = isAxiosLikeError(err);
   // scrubAxiosError already emits SAFE, redacted config/response projections. The
@@ -416,7 +485,7 @@ function serializeErrorSafely(value: unknown, seen: WeakSet<object> = new WeakSe
   // non-enumerable `raw` back-reference to the live error is dropped by the
   // spread and never emitted).
   const serialized: Record<string, unknown> = isAxios
-    ? scrubAxiosError(err)
+    ? scrubAxiosError(err, childCtx)
     : { ...(pino.stdSerializers.err(err as NodeJS.ErrnoException) as Record<string, unknown>) };
 
   const live = err as unknown as Record<string, unknown>;
@@ -432,7 +501,7 @@ function serializeErrorSafely(value: unknown, seen: WeakSet<object> = new WeakSe
     // array so each entry is scrubbed.
     if (key === 'aggregateErrors' && Array.isArray(live.errors)) {
       serialized[key] = (live.errors as unknown[]).map((e) =>
-        e instanceof Error ? serializeErrorSafely(e, seen) : redactDeep(e, seen),
+        e instanceof Error ? serializeErrorSafely(e, childCtx) : redactDeep(e, childCtx),
       );
       continue;
     }
@@ -441,19 +510,19 @@ function serializeErrorSafely(value: unknown, seen: WeakSet<object> = new WeakSe
     if (liveVal instanceof Error) {
       // A wrapper/own Error property (e.g. `originalError`) whose raw config the
       // std serializer copied verbatim — scrub it instead.
-      serialized[key] = serializeErrorSafely(liveVal, seen);
+      serialized[key] = serializeErrorSafely(liveVal, childCtx);
     } else if (isSensitiveKey(key)) {
       // Credential-shaped own property attached to the Error.
       serialized[key] = REDACTED;
     } else {
-      serialized[key] = redactDeep(serialized[key], seen);
+      serialized[key] = redactDeep(serialized[key], childCtx);
     }
   }
 
   if (typeof serialized.stack === 'string') {
     serialized.stack = capStack(serialized.stack);
   }
-  seen.delete(err);
+  ctx.seen.delete(err);
   return serialized;
 }
 
