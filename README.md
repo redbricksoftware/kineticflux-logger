@@ -140,12 +140,13 @@ not only inside the `AxiosError` header projection.
 
 ### AxiosError scrubbing
 
-`AxiosError`-shaped errors (those carrying `isAxiosError: true` or a `config`/`response` pair) are scrubbed before serialization:
-- `config.headers` — redacted via `redactDeep`.
+`AxiosError`-shaped errors are scrubbed before serialization. Detection **fails closed**: any error carrying `isAxiosError: true`, OR structurally carrying **both** a `config` and a `response` (even if `isAxiosError` is explicitly `false` — a wrapper/retry library may have reset the flag), is scrubbed.
+- `config.headers` — credential header names deleted, then deep-redacted.
+- `config.url` — **sanitized**: userinfo (`user:pass@host`) stripped and credential-shaped query parameters (`?api_key=`, `?key=`, `?sig=`, presigned `X-Amz-Signature`, …) redacted; origin, path, and benign params kept for diagnostics. (Path-embedded secrets, e.g. Slack webhook URLs, are not generically detectable and are kept.)
 - `config.data` (request body) — dropped entirely.
-- `response.data` — plain-object bodies are deep-redacted (and, outside local dev, truncated to a `[response.data truncated: N chars]` marker when the serialized projection exceeds 8000 chars); raw string bodies are replaced with `[REDACTED]`.
+- `response.data` — **only a plain object/array body** is deep-redacted (and, outside local dev, truncated to a `[response.data truncated: N chars]` marker above 8000 chars). A raw string body, a `Buffer`/`TypedArray` (`responseType: 'arraybuffer'`), a stream, or any class instance is replaced with `[REDACTED]` — it can embed tokens but can't be key-walked.
 - `request` (`ClientRequest` whose `_header` carries `Authorization`) — dropped entirely.
-- `config.url`, `config.method`, `response.status`, `response.statusText` — kept for diagnostics.
+- `config.method`, `response.status`, `response.statusText` — kept for diagnostics.
 
 This scrub applies wherever the error appears in the log object — not only at the top-level `err` key. An `AxiosError` logged under any other key (`{ error: err }`, `{ cause: err }`), nested (`{ ctx: { err } }`, `{ results: [{ err }] }`), or wrapped inside another `Error` (an error-valued own property such as `originalError`, or an `AggregateError`'s `errors`) is scrubbed the same way. Credential-shaped own properties attached to any `Error` (e.g. `Object.assign(new Error(), { token })`) are redacted too. (An error passed via `new Error(msg, { cause })` is safe because its message/stack are folded in as strings; the `cause`'s own `config` is never emitted.)
 

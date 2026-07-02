@@ -332,13 +332,17 @@ function redactDeep<T>(value: T, ctx: RedactCtx = newRedactCtx()): T {
 }
 
 /**
- * True for AxiosError-shaped errors.
+ * True for AxiosError-shaped errors — the trigger for the structural credential
+ * scrub (url sanitize, config.data/request drop, non-plain response.data drop).
  *
- * Priority order (LOGGER-5):
- * 1. `isAxiosError === true`  → definitely Axios, scrub it.
- * 2. `isAxiosError === false` → vendor explicitly opted out; use stdSerializers.
- * 3. `isAxiosError` absent    → structural fallback for axios < 0.20 which did
- *    not set the flag; treat `config`+`response` together as Axios-like.
+ * Fail closed (LOGGER-SEC-008): an error that carries BOTH `config` and
+ * `response` is axios-shaped and gets scrubbed REGARDLESS of the `isAxiosError`
+ * flag. A retry/wrapper library can clone an axios error and reset the flag to
+ * false; trusting it to opt OUT of scrubbing is a credential-leak fail-open. The
+ * scrub only drops/redacts credential-shaped fields, so scrubbing a structurally
+ * axios-shaped non-axios error costs at most a little diagnostic detail — never a
+ * leak. Requiring BOTH config and response avoids false-positiving a plain error
+ * that merely happens to carry a `config` property.
  */
 function isAxiosLikeError(err: unknown): err is Error & {
   isAxiosError?: boolean;
@@ -348,8 +352,77 @@ function isAxiosLikeError(err: unknown): err is Error & {
   if (!(err instanceof Error)) return false;
   const e = err as unknown as Record<string, unknown>;
   if (e.isAxiosError === true) return true;
-  if (e.isAxiosError === false) return false; // vendor intentionally false
-  return 'config' in e && 'response' in e;   // structural fallback for axios < 0.20
+  return 'config' in e && 'response' in e; // structural — flag-independent
+}
+
+/**
+ * Query-parameter names that carry credentials in a request URL. `key`, `sig`,
+ * `signature`, `hapikey`, `auth` are query-only (deliberately NOT in
+ * SENSITIVE_KEYS, which would over-redact a `key` object field); the rest reuse
+ * the credential-key vocabulary. Compared via normalizeKey. (LOGGER-SEC-009/010)
+ */
+const CREDENTIAL_QUERY_PARAMS: ReadonlySet<string> = new Set(
+  [
+    'key', 'sig', 'signature', 'auth', 'hapikey',
+    'apikey', 'api_key', 'apisecret',
+    'access_token', 'accesstoken', 'refresh_token', 'id_token', 'token',
+    'session_token', 'sessiontoken',
+    'password', 'secret', 'client_secret',
+    'x-amz-signature', 'x-goog-api-key',
+  ].map(normalizeKey),
+);
+
+function isCredentialQueryParam(name: string): boolean {
+  return isSensitiveKey(name) || CREDENTIAL_QUERY_PARAMS.has(normalizeKey(name));
+}
+
+/**
+ * Redact credentials embedded in a request URL before it is logged
+ * (LOGGER-SEC-009/010). Many vendor APIs authenticate via the query string
+ * (`?api_key=`, `?key=`, `?sig=`, presigned `X-Amz-Signature`) or via URL
+ * userinfo (`https://user:pass@host`); config.url was previously kept verbatim.
+ *
+ * - userinfo (`user:pass@`) is always stripped.
+ * - query params whose name is credential-shaped are redacted; benign params
+ *   (page, limit, grant_type…) are kept for diagnostics.
+ * - relative URLs are parsed against a synthetic origin and re-emitted without
+ *   it; a fully unparseable URL has everything from the first `?` dropped.
+ *
+ * Path-embedded secrets (e.g. a Slack incoming-webhook URL where the path IS the
+ * credential) are NOT generically detectable and are out of scope here — origin
+ * and path are kept for diagnostics.
+ */
+function sanitizeUrl(url: string): string {
+  let parsed: URL | undefined;
+  let relative = false;
+  try {
+    parsed = new URL(url);
+  } catch {
+    try {
+      parsed = new URL(url, 'http://url.invalid');
+      relative = true;
+    } catch {
+      parsed = undefined;
+    }
+  }
+  if (!parsed) {
+    const q = url.indexOf('?');
+    return q === -1 ? url : `${url.slice(0, q)}?${REDACTED}`;
+  }
+  parsed.username = '';
+  parsed.password = '';
+  for (const name of [...parsed.searchParams.keys()]) {
+    if (isCredentialQueryParam(name)) parsed.searchParams.set(name, REDACTED);
+  }
+  return relative ? `${parsed.pathname}${parsed.search}${parsed.hash}` : parsed.toString();
+}
+
+/** True only for a plain object (Object.prototype / null proto) or an array. */
+function isPlainObjectOrArray(value: unknown): boolean {
+  if (Array.isArray(value)) return true;
+  if (value === null || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 /**
@@ -381,7 +454,9 @@ function scrubAxiosError(err: Error & {
   const config = err.config;
   if (config && typeof config === 'object') {
     const safeConfig: Record<string, unknown> = {};
-    if (typeof config.url === 'string') safeConfig.url = config.url;
+    // config.url can carry credentials in the query string or userinfo — sanitize
+    // rather than keep verbatim (LOGGER-SEC-009/010).
+    if (typeof config.url === 'string') safeConfig.url = sanitizeUrl(config.url);
     if (typeof config.method === 'string') safeConfig.method = config.method;
     // Headers: normalize to a plain dict FIRST so redactDeep actually walks it.
     // On a real axios 1.x error, config.headers is an AxiosHeaders class instance
@@ -421,14 +496,21 @@ function scrubAxiosError(err: Error & {
     if ('statusText' in response) safeResponse.statusText = response.statusText;
     // response.data carries access_token/refresh_token on OAuth failures — scrub it.
     if ('data' in response) {
-      // A parsed object body is deep-redacted; a raw string body (non-JSON
-      // responseType) can embed tokens and can't be key-walked — drop it. (M2)
-      // The redacted object body is then size-bounded outside dev so a large
-      // vendor error body can't bloat the log line (logger-01-F6).
-      safeResponse.data =
-        typeof response.data === 'string'
-          ? REDACTED
-          : boundResponseData(redactDeep(response.data, ctx));
+      const data = response.data;
+      // Only a PLAIN object/array body can be key-walked and redacted. A raw
+      // string body (non-JSON responseType), a Buffer/TypedArray (responseType
+      // 'arraybuffer'), a stream, or any class instance can embed tokens but
+      // can't be key-walked — and redactDeep would short-circuit a class instance
+      // and emit its bytes verbatim (e.g. {type:Buffer,data:[…]}). Drop all of
+      // those to [REDACTED] (LOGGER-SEC-011, LOGGER-BUG-002). A redacted plain
+      // body is then size-bounded outside dev (logger-01-F6).
+      if (typeof data === 'string') {
+        safeResponse.data = REDACTED;
+      } else if (data !== null && typeof data === 'object' && !isPlainObjectOrArray(data)) {
+        safeResponse.data = REDACTED;
+      } else {
+        safeResponse.data = boundResponseData(redactDeep(data, ctx));
+      }
     }
     base.response = safeResponse;
   }

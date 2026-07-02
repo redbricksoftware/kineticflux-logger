@@ -1097,24 +1097,154 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     expect(field(lines()[0], 'err', 'config', 'headers', 'Content-Type')).toBe('application/json');
   });
 
-  // LOGGER-5: isAxiosError===false must skip the scrub path
-  it('does NOT scrub a non-Axios error that has isAxiosError:false (LOGGER-5)', async () => {
+  // LOGGER-SEC-008: an error carrying config+response is axios-shaped; scrub it
+  // even when isAxiosError is explicitly false (a retry/wrapper lib can clone an
+  // axios error and reset the flag). Fail closed — the structural scrub
+  // (url sanitize, config.data drop, request drop, non-plain response.data drop)
+  // must run, not just key-name redaction.
+  it('scrubs a config+response error even when isAxiosError:false (fail closed, LOGGER-SEC-008)', async () => {
     const { logger, lines } = capture();
     const err = Object.assign(new Error('fetch fail'), {
-      config: { url: '/api', headers: { Authorization: 'Bearer TOKEN' } },
+      config: {
+        url: '/api',
+        method: 'post',
+        headers: { Authorization: 'Bearer TOKEN' },
+        data: '{"client_secret":"BODY-SECRET"}',
+      },
       response: { status: 200, data: { access_token: 'AT' } },
-      isAxiosError: false, // vendor explicitly marks non-Axios
+      isAxiosError: false, // wrapper/retry lib reset the flag
     });
     logger.error('oops', err);
     await flushAsync();
-    // stdSerializers.err copies own props including config, but the credential
-    // keys inside it must still be redacted by the deep-redaction pass — the
-    // scrub-specific projection (url/method only) does NOT run, yet the bearer
-    // must not survive (LOGGER-SEC-004).
     const serialized = lines()[0].err as Record<string, unknown>;
+    // The safe config projection ran: url/method kept, request body dropped.
     expect(serialized).toHaveProperty('config');
+    expect(field(lines()[0], 'err', 'config', 'url')).toBe('/api');
+    expect(field(lines()[0], 'err', 'config', 'data')).toBeUndefined();
+    // No credential survives — headers, request body, or response tokens.
     expect(JSON.stringify(lines()[0])).not.toContain('Bearer TOKEN');
+    expect(JSON.stringify(lines()[0])).not.toContain('BODY-SECRET');
     expect(JSON.stringify(lines()[0])).not.toContain('"AT"');
+  });
+});
+
+// ─── Cluster C: AxiosError hardening — URL sanitize + non-plain body + fail-closed ─
+// LOGGER-SEC-008/009/010/011, LOGGER-BUG-002/003.
+describe('KFLogger AxiosError hardening (LOGGER-SEC-008/009/010/011, BUG-002/003)', () => {
+  const capture = captureLogger;
+  const flushAsync = flush;
+
+  function makeAxios(overrides: { config?: Record<string, unknown>; response?: Record<string, unknown> }): Error & Record<string, unknown> {
+    const e = new Error('Request failed with status code 401') as Error & Record<string, unknown>;
+    e.name = 'AxiosError';
+    e.isAxiosError = true;
+    e.config = overrides.config ?? { url: 'https://api.vendor.com/x', method: 'get', headers: {} };
+    e.response = overrides.response ?? { status: 401, statusText: 'Unauthorized', data: { error: 'x' } };
+    return e;
+  }
+
+  // LOGGER-SEC-009/010: query-string credential in config.url must be redacted.
+  it('redacts a credential query parameter in config.url, keeping benign params', async () => {
+    const { logger, lines } = capture();
+    logger.error('vendor 401', makeAxios({
+      config: { url: 'https://api.vendor.com/v1/items?api_key=LIVE-QS-KEY&page=2', method: 'get', headers: {} },
+    }));
+    await flushAsync();
+    const url = field(lines()[0], 'err', 'config', 'url') as string;
+    expect(JSON.stringify(lines()[0])).not.toContain('LIVE-QS-KEY');
+    expect(url).toContain('page=2');            // benign diagnostic param kept
+    expect(url).toContain('api.vendor.com');     // origin + path kept
+    expect(url).toContain('/v1/items');
+  });
+
+  it('redacts a variety of credential query param names in config.url', async () => {
+    const { logger, lines } = capture();
+    logger.error('vendor 401', makeAxios({
+      config: { url: 'https://maps.googleapis.com/x?key=GKEY&access_token=AT2&sig=SIGVAL&token=TOK', method: 'get', headers: {} },
+    }));
+    await flushAsync();
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('GKEY');
+    expect(serialized).not.toContain('AT2');
+    expect(serialized).not.toContain('SIGVAL');
+    expect(serialized).not.toContain('TOK');
+  });
+
+  // LOGGER-SEC-009: userinfo credentials (user:pass@host) must be stripped.
+  it('strips userinfo credentials from config.url', async () => {
+    const { logger, lines } = capture();
+    logger.error('vendor 401', makeAxios({
+      config: { url: 'https://svcuser:SUPERPASS@api.vendor.com/v1/x', method: 'get', headers: {} },
+    }));
+    await flushAsync();
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('SUPERPASS');
+    expect(serialized).not.toContain('svcuser:SUPERPASS');
+  });
+
+  // Relative URL (no origin) still gets query-param redaction.
+  it('redacts credential query params in a relative config.url', async () => {
+    const { logger, lines } = capture();
+    logger.error('vendor 401', makeAxios({
+      config: { url: '/oauth/token?client_secret=REL-SECRET&grant_type=code', method: 'post', headers: {} },
+    }));
+    await flushAsync();
+    const url = field(lines()[0], 'err', 'config', 'url') as string;
+    expect(JSON.stringify(lines()[0])).not.toContain('REL-SECRET');
+    expect(url).toContain('grant_type=code');
+  });
+
+  // LOGGER-SEC-011 / LOGGER-BUG-002: a Buffer/binary response.data must be
+  // dropped, not emitted as {type:Buffer,data:[...bytes]} (byte-encoded tokens).
+  it('drops a Buffer response.data instead of byte-encoding it (outside dev)', async () => {
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'staging';
+    try {
+      const { logger, lines } = capture();
+      const bodyBuf = Buffer.from(JSON.stringify({ access_token: 'BUF-LEAK-TOKEN' }));
+      logger.error('vendor 401', makeAxios({
+        response: { status: 401, statusText: 'Unauthorized', data: bodyBuf },
+      }));
+      await flushAsync();
+      const serialized = JSON.stringify(lines()[0]);
+      expect(serialized).not.toContain('BUF-LEAK-TOKEN');
+      // The bytes of 'BUF-LEAK-TOKEN' must not be emitted as a Buffer byte array.
+      expect(serialized).not.toContain('"type":"Buffer"');
+      expect(field(lines()[0], 'err', 'response', 'data')).toBe('[REDACTED]');
+      expect(field(lines()[0], 'err', 'response', 'status')).toBe(401);
+    } finally {
+      process.env.NODE_ENV = prev;
+    }
+  });
+
+  it('drops a typed-array response.data instead of emitting its bytes', async () => {
+    const { logger, lines } = capture();
+    const bytes = new TextEncoder().encode('{"refresh_token":"UINT8-LEAK"}');
+    logger.error('vendor 401', makeAxios({
+      response: { status: 500, statusText: 'Server Error', data: bytes },
+    }));
+    await flushAsync();
+    expect(JSON.stringify(lines()[0])).not.toContain('UINT8-LEAK');
+    expect(field(lines()[0], 'err', 'response', 'data')).toBe('[REDACTED]');
+  });
+
+  // LOGGER-BUG-003: credential-shaped own props on an Error — including the new
+  // normalized-variant keys — are redacted in the err-serializer output.
+  it('redacts new-variant credential own-props on an Error (LOGGER-BUG-003)', async () => {
+    const { logger, lines } = capture();
+    const err = Object.assign(new Error('boom'), {
+      private_key: 'PK-LEAK', idToken: 'IDT-LEAK', webhookSecret: 'WHS-LEAK', orgId: 'org-1',
+    });
+    logger.error('enriched', err);
+    await flushAsync();
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('PK-LEAK');
+    expect(serialized).not.toContain('IDT-LEAK');
+    expect(serialized).not.toContain('WHS-LEAK');
+    expect(field(lines()[0], 'err', 'private_key')).toBe('[REDACTED]');
+    expect(field(lines()[0], 'err', 'idToken')).toBe('[REDACTED]');
+    expect(field(lines()[0], 'err', 'webhookSecret')).toBe('[REDACTED]');
+    expect(field(lines()[0], 'err', 'orgId')).toBe('org-1');
   });
 });
 
