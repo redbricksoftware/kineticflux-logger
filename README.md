@@ -19,7 +19,7 @@ npm install github:redbricksoftware/kineticflux-logger
 > ```
 > npm install --save-dev pino-pretty
 > ```
-> `token-svc` and `sse-gateway` carry it; `svc` was missing it until commit `1d6c930`. Verify when adding a new consumer.
+> `svc`, `token-svc`, and `sse-gateway` all carry it. Verify when adding a new consumer.
 
 ---
 
@@ -94,7 +94,7 @@ The root barrel (`@kineticflux/logger`) re-exports `KFLoggerModule`, whose `@Mod
 | Pretty in tests | **OFF** (`NODE_ENV=test` or `JEST_WORKER_ID` set) | — |
 | Stack-trace length † | Full (uncapped) | Capped at 5000 chars |
 
-† The stack-trace cap is uncapped ONLY when `NODE_ENV` is unset or `development`. Every other env — `production`, `staging`, `test`, `ci`, etc. — is capped at 5000 chars (this is intentionally stricter than the pretty/level columns, which treat any non-`production` env as dev).
+† The stack-trace cap AND pretty output key on the SAME dev classification — active only when `NODE_ENV` is unset or `development`; every other env (`production`, `staging`, `test`, `ci`) caps stacks at 5000 chars and disables pretty. The log LEVEL is the looser axis: it keys on production-vs-not, so `staging`/`ci` get `debug` but still cap stacks and disable pretty.
 
 **Overrides:**
 - Pass `level` in options to override the level default.
@@ -104,7 +104,7 @@ The root barrel (`@kineticflux/logger`) re-exports `KFLoggerModule`, whose `@Mod
 Pretty output is determined by `shouldUsePretty(options)`:
 1. `destination` set → `false`.
 2. `options.pretty` explicitly set → uses that value.
-3. Otherwise → `true` only when `NODE_ENV` is not `production` or `test`, AND `JEST_WORKER_ID` is unset.
+3. Otherwise → `true` only when `NODE_ENV` is `development` or unset, AND `JEST_WORKER_ID` is unset. Every other value (`production`, `staging`, `ci`, `test`) → `false`.
 
 ---
 
