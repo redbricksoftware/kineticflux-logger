@@ -156,8 +156,40 @@ export const SENSITIVE_KEYS: ReadonlySet<string> = new Set(
     'apiSecret',      // paired API secret (distinct from bare `secret`)
     'webhookSecret',  // HMAC webhook signing secret
     'bearerToken',    // explicit bearer token field
+    // DTO-XUX-002/005: compound names whose tail is an AMBIGUOUS bare noun
+    // ('value'/'secret'), so the suffix rule below cannot safely match them —
+    // listed here as exact entries. Real shared-dto wire fields: assist
+    // secret-from-form (secretValue), trigger config (pollingSecret).
+    'secretValue',
+    'pollingSecret',
   ].map((k) => k.toLowerCase()),
 );
+
+/**
+ * Credential-noun tails for the COMPOUND-name rule (DTO-XUX-002/003/004/005). A
+ * key whose normalized form ENDS WITH one of these is redacted — closing the
+ * class of vendor/purpose-prefixed secrets (anthropicApiKey, openaiApiKey,
+ * geminiApiKey, alertWebhookSecret, billingWebhookSecret, dbPassword…) that the
+ * exact-match set misses. These tails are UNAMBIGUOUS: nothing benign ends in
+ * `apikey`/`privatekey`/`webhooksecret`/`accesstoken`/… . Bare nouns (`token`,
+ * `secret`, `key`) are deliberately NOT tails — they'd over-redact `maxTokens`,
+ * `publicKey`, `monkey`, etc.; such bare/ambiguous names stay exact-match only.
+ */
+const SENSITIVE_KEY_SUFFIXES: readonly string[] = [
+  'apikey',
+  'apisecret',
+  'clientsecret',
+  'webhooksecret',
+  'signingsecret',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'bearertoken',
+  'sessiontoken',
+  'privatekey',
+  'password',
+  'passwd',
+];
 
 /**
  * Normalize a key for credential matching: lowercase and strip `-`/`_`
@@ -182,9 +214,20 @@ const SENSITIVE_KEYS_NORMALIZED: ReadonlySet<string> = new Set(
   [...SENSITIVE_KEYS, ...CREDENTIAL_HEADER_NAMES].map(normalizeKey),
 );
 
-/** True when a key name is credential-shaped (separator/case-insensitive). */
+/**
+ * True when a key name is credential-shaped. Two layers, both on the normalized
+ * (separator/case-insensitive) key:
+ *  1. exact membership in SENSITIVE_KEYS_NORMALIZED (bare + ambiguous-tail names);
+ *  2. ends with an unambiguous credential-noun tail (DTO-XUX-002/003/004/005) —
+ *     catches vendor/purpose-prefixed compounds like anthropicApiKey /
+ *     alertWebhookSecret / dbPassword. Bare tails (token/secret/key) are excluded
+ *     from the suffix layer to avoid over-redacting maxTokens/publicKey/monkey.
+ * Matching stays key-name-based only (never value-based) — the documented contract.
+ */
 function isSensitiveKey(key: string): boolean {
-  return SENSITIVE_KEYS_NORMALIZED.has(normalizeKey(key));
+  const normalized = normalizeKey(key);
+  if (SENSITIVE_KEYS_NORMALIZED.has(normalized)) return true;
+  return SENSITIVE_KEY_SUFFIXES.some((suffix) => normalized.endsWith(suffix));
 }
 
 /**

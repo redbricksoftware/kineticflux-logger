@@ -1735,6 +1735,72 @@ describe('KFLogger real-axios credential scrub (LOGGER-TEST-004)', () => {
   });
 });
 
+// ─── Compound credential-key names (DTO-XUX-002/003/004/005) ──────────────────
+// The shared-dto wave proved real DTO fields whose keys the exact-match-on-
+// normalized design did NOT cover: their tails ARE credential nouns but the whole
+// name isn't an entry. Close the compound-name class via a normalized-suffix rule.
+describe('KFLogger compound credential-key redaction (DTO-XUX-002/003/004/005)', () => {
+  const capture = captureLogger;
+  const flushAsync = flush;
+
+  // The 7 real leaking field names: assist secret-from-form (secretValue),
+  // eval settings (anthropic/openai/geminiApiKey), token-svc webhook config
+  // (alert/billingWebhookSecret), trigger config (pollingSecret).
+  const COMPOUND_SECRETS = ['secretValue', 'anthropicApiKey', 'openaiApiKey', 'geminiApiKey', 'alertWebhookSecret', 'billingWebhookSecret', 'pollingSecret'];
+
+  COMPOUND_SECRETS.forEach((k) => {
+    it(`redacts compound key "${k}" in plain meta (top-level + nested)`, async () => {
+      const { logger, lines } = capture();
+      logger.warn('cfg', { [k]: 'TOP-LEAK', nested: { [k]: 'NESTED-LEAK' } });
+      await flushAsync();
+      expect(field(lines()[0], k)).toBe('[REDACTED]');
+      expect(field(lines()[0], 'nested', k)).toBe('[REDACTED]');
+      expect(JSON.stringify(lines()[0])).not.toContain('TOP-LEAK');
+      expect(JSON.stringify(lines()[0])).not.toContain('NESTED-LEAK');
+    });
+
+    it(`redacts compound key "${k}" bound into a child() logger`, async () => {
+      const { logger, lines } = capture();
+      const child = logger.child({ correlationId: 'r1', [k]: 'CHILD-LEAK' });
+      child.info('inside child');
+      await flushAsync();
+      expect(field(lines()[0], k)).toBe('[REDACTED]');
+      expect(JSON.stringify(lines()[0])).not.toContain('CHILD-LEAK');
+    });
+
+    it(`redacts compound key "${k}" as an Error own-property`, async () => {
+      const { logger, lines } = capture();
+      const err = Object.assign(new Error('boom'), { [k]: 'ERR-LEAK' });
+      logger.error('failed', err);
+      await flushAsync();
+      expect(field(lines()[0], 'err', k)).toBe('[REDACTED]');
+      expect(JSON.stringify(lines()[0])).not.toContain('ERR-LEAK');
+    });
+
+    it(`redacts compound key "${k}" inside an object message (arg-order trap)`, async () => {
+      const { logger, lines } = capture();
+      logger.info({ [k]: 'MSG-LEAK', orgId: 'o1' } as unknown as string);
+      await flushAsync();
+      const msg = field(lines()[0], 'msg') as string;
+      expect(msg).not.toContain('MSG-LEAK');
+      expect(msg).toContain('[REDACTED]');
+    });
+  });
+
+  // Negative guards: benign keys that merely CONTAIN a credential noun as a
+  // substring (not a compound-safe tail) must NOT be redacted — the suffix rule
+  // uses unambiguous tails (apikey/privatekey/…), never bare token/secret/key.
+  const BENIGN_KEYS = ['maxTokens', 'tokenCount', 'publicKey', 'keyboardShortcut', 'monkey'];
+  BENIGN_KEYS.forEach((k) => {
+    it(`does NOT redact benign key "${k}"`, async () => {
+      const { logger, lines } = capture();
+      logger.info('cfg', { [k]: 'benign-value' });
+      await flushAsync();
+      expect(field(lines()[0], k)).toBe('benign-value');
+    });
+  });
+});
+
 describe('factory + module (L7)', () => {
   it('createLogger returns a KFLogger', () => {
     expect(createLogger({ service: 'x' })).toBeInstanceOf(KFLogger);

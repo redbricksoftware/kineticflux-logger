@@ -129,8 +129,26 @@ sessionToken    registrationToken               proxy-authorization
 x-api-key       x-amz-security-token            x-functions-key
 credentials     passwd          pwd
 idToken         authToken       apiSecret       webhookSecret
-bearerToken
+bearerToken     secretValue     pollingSecret
 ```
+
+**Compound names — normalized-suffix rule.** In addition to the exact set above, a
+key whose normalized form **ends with** an unambiguous credential-noun tail is
+redacted, so vendor/purpose-prefixed compounds are covered without listing every
+variant:
+
+```
+…apiKey   …apiSecret   …clientSecret   …webhookSecret   …signingSecret
+…accessToken   …refreshToken   …idToken   …bearerToken   …sessionToken
+…privateKey   …password   …passwd
+```
+
+So `anthropicApiKey`, `openaiApiKey`, `geminiApiKey`, `alertWebhookSecret`,
+`billingWebhookSecret`, `dbPassword`, etc. are all redacted. The **bare** nouns
+`token`, `secret`, and `key` are deliberately **not** suffix tails — they would
+over-redact benign keys like `maxTokens`, `publicKey`, or `monkey`; such
+bare/ambiguous names match only via the exact set (which is why `secretValue` and
+`pollingSecret`, whose tails are the ambiguous nouns, are listed there explicitly).
 
 The always-credential HTTP **header** names (`authorization`, `cookie`,
 `set-cookie`, `x-api-key`, `x-auth-token`, `x-goog-api-key`, `api-key`,
