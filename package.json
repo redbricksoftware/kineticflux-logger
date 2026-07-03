@@ -13,7 +13,8 @@
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "private": true,
   "engines": { "node": ">=20" },
@@ -29,7 +30,7 @@
   "files": ["dist"],
   "keywords": ["logger", "pino", "nestjs", "kineticflux"],
   "author": "Red Brick Software",
-  "license": "ISC",
+  "license": "UNLICENSED",
   "dependencies": {
     "pino": "^10.3.1"
   },
