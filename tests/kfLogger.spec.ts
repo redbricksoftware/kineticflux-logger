@@ -565,7 +565,8 @@ describe('stack-trace cap (LOW-2)', () => {
       logger.error('failed', err);
       return lines[0];
     } finally {
-      process.env.NODE_ENV = prev;
+      if (prev === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prev;
     }
   }
 
@@ -604,7 +605,8 @@ describe('stack-trace cap (LOW-2)', () => {
       logger.error('failed', bigStack);
       return lines[0];
     } finally {
-      process.env.NODE_ENV = prev;
+      if (prev === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prev;
     }
   }
 
@@ -700,11 +702,11 @@ describe('pino-pretty dependency placement (LOW-1)', () => {
 
 describe('mock is not on the production barrel (MEDIUM-2)', () => {
   it('root barrel does not export KFLoggerMock', async () => {
-    const barrel = await import('../src/index');
+    const barrel = await import('../src/index.js');
     expect((barrel as Record<string, unknown>).KFLoggerMock).toBeUndefined();
   });
   it('testing subpath exports KFLoggerMock', async () => {
-    const testing = await import('../src/testing/index');
+    const testing = await import('../src/testing/index.js');
     expect(typeof (testing as Record<string, unknown>).KFLoggerMock).toBe('function');
   });
 });
@@ -983,7 +985,8 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
       // Diagnostics still present
       expect(field(lines()[0], 'err', 'response', 'status')).toBe(422);
     } finally {
-      process.env.NODE_ENV = prev;
+      if (prev === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prev;
     }
   });
 
@@ -1005,7 +1008,8 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
       expect(field(lines()[0], 'err', 'response', 'data', 'access_token')).toBe('[REDACTED]');
       expect(JSON.stringify(lines()[0])).not.toContain('SMALL-LEAK');
     } finally {
-      process.env.NODE_ENV = prev;
+      if (prev === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prev;
     }
   });
 
@@ -1196,6 +1200,35 @@ describe('KFLogger AxiosError hardening (LOGGER-SEC-008/009/010/011, BUG-002/003
     expect(url).toContain('grant_type=code');
   });
 
+  // LOGGER-TEST-019/020: response.headers (Set-Cookie), response.config, and
+  // response.request are intentionally excluded from the scrubbed AxiosError
+  // projection — only status/statusText/data survive. Lock it so a regression to
+  // `...response` can't leak a Set-Cookie / Authorization from the response side.
+  it('excludes response.headers (Set-Cookie), response.config, and response.request from the scrub', async () => {
+    const { logger, lines } = capture();
+    logger.error('vendor 401', makeAxios({
+      response: {
+        status: 401,
+        statusText: 'Unauthorized',
+        data: { error: 'invalid_grant' },
+        headers: { 'set-cookie': 'session=RESP-COOKIE-LEAK; HttpOnly', 'x-secret': 'RESP-HDR-LEAK' },
+        config: { headers: { Authorization: 'Bearer RESP-CFG-LEAK' } },
+        request: { _header: 'GET / HTTP/1.1\r\nAuthorization: Bearer REQ-LEAK\r\n' },
+      },
+    }));
+    await flushAsync();
+    const serialized = JSON.stringify(lines()[0]);
+    expect(serialized).not.toContain('RESP-COOKIE-LEAK');
+    expect(serialized).not.toContain('RESP-HDR-LEAK');
+    expect(serialized).not.toContain('RESP-CFG-LEAK');
+    expect(serialized).not.toContain('REQ-LEAK');
+    // Only the safe diagnostics survive on the response projection.
+    expect(field(lines()[0], 'err', 'response', 'status')).toBe(401);
+    expect(field(lines()[0], 'err', 'response', 'headers')).toBeUndefined();
+    expect(field(lines()[0], 'err', 'response', 'config')).toBeUndefined();
+    expect(field(lines()[0], 'err', 'response', 'request')).toBeUndefined();
+  });
+
   // LOGGER-SEC-011 / LOGGER-BUG-002: a Buffer/binary response.data must be
   // dropped, not emitted as {type:Buffer,data:[...bytes]} (byte-encoded tokens).
   it('drops a Buffer response.data instead of byte-encoding it (outside dev)', async () => {
@@ -1215,7 +1248,8 @@ describe('KFLogger AxiosError hardening (LOGGER-SEC-008/009/010/011, BUG-002/003
       expect(field(lines()[0], 'err', 'response', 'data')).toBe('[REDACTED]');
       expect(field(lines()[0], 'err', 'response', 'status')).toBe(401);
     } finally {
-      process.env.NODE_ENV = prev;
+      if (prev === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prev;
     }
   });
 
