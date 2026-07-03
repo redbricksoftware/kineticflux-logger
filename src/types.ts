@@ -5,14 +5,15 @@ export type KFLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal'
 export interface KFLoggerOptions {
   /** Which service is logging — appears as the 'service' field on every line. */
   service: string;
-  /** Minimum log level. Defaults to 'debug' in dev, 'info' in production. */
+  /** Minimum log level. Defaults to 'info' when NODE_ENV==='production', 'debug' otherwise (dev/staging/test/ci). */
   level?: KFLogLevel;
   /**
-   * Use pino-pretty for human-readable output. Defaults to true only in local
-   * dev — i.e. when NODE_ENV is neither 'production' nor 'test' and no jest
-   * worker is active. The pretty transport is a worker thread that can't be
-   * resolved under a jest ESM sandbox, so it must stay off in tests; set this
-   * explicitly to override the default in either direction.
+   * Use pino-pretty for human-readable output. Defaults to true only on a local
+   * dev box — i.e. when NODE_ENV is 'development' or unset AND no jest worker is
+   * active. Every other env ('production', 'staging', 'ci', 'test') defaults it
+   * off. The pretty transport is a worker thread that can't be resolved under a
+   * jest ESM sandbox, so it must stay off in tests; set this explicitly to
+   * override the default in either direction.
    */
   pretty?: boolean;
   /**

@@ -37,7 +37,9 @@ const STACK_CAP = 5000;
 /**
  * True only on a local-dev box (NODE_ENV unset or 'development'). Stack-trace
  * caps are deliberately conservative: 'staging'/'ci'/'production'/'test' all
- * cap, unlike shouldUsePretty which treats any non-prod/non-test as dev.
+ * cap. This is the SAME dev classification shouldUsePretty uses (which adds a
+ * jest-worker guard on top). The looser axis is the log LEVEL default, which
+ * keys on production-vs-not — so 'staging'/'ci' get 'debug' but still cap stacks.
  */
 function isDevEnv(): boolean {
   const env = process.env.NODE_ENV;
@@ -506,17 +508,17 @@ function scrubAxiosError(err: Error & {
     // (prototype !== Object.prototype), which causes redactDeep to return the
     // object untouched — leaking Authorization / Cookie / x-api-key verbatim
     // (logger-01-F1). Spreading extracts all own-enumerable properties into a
-    // new plain object that redactDeep will walk. Then explicitly delete every
-    // credential-bearing header key by case-insensitive name as the primary
+    // new plain object that redactDeep will walk. Then explicitly redact every
+    // credential-bearing header value by case-insensitive name as the primary
     // defense; redactDeep on the plain dict is the deep-redaction backstop for
     // any remaining sensitive fields.
     if (config.headers && typeof config.headers === 'object') {
       // Spread to plain dict (handles AxiosHeaders and any other class instance).
       const plainHeaders: Record<string, unknown> = { ...(config.headers as Record<string, unknown>) };
-      // Explicit credential-header deletion — primary defense. Uses the unified
+      // Explicit credential-header redaction — primary defense. Uses the unified
       // sensitive-key test (separator/case-insensitive), so every credential
       // header name (Authorization, x-api-key, x-auth-token, x-goog-api-key, …)
-      // is deleted here even before redactDeep's backstop walk.
+      // is replaced with [REDACTED] here even before redactDeep's backstop walk.
       for (const key of Object.keys(plainHeaders)) {
         if (isSensitiveKey(key)) {
           plainHeaders[key] = REDACTED;
@@ -691,7 +693,7 @@ function messageToString(message: unknown): string {
  *
  * Exported for direct unit testing of the decision — the worker transport itself
  * cannot be exercised under a consumer's ESM sandbox, so the decision is the
- * thing tests must lock in.
+ * thing tests must lock in. @internal
  */
 export function shouldUsePretty(options: Pick<KFLoggerOptions, 'destination' | 'pretty'>): boolean {
   if (options.destination) return false;
@@ -840,7 +842,10 @@ export class KFLogger implements LoggerService {
    *
    * Signatures:
    *   error(msg)
-   *   error(msg, 'ContextString')          — NestJS compat
+   *   error(msg, 'stackString')            — NestJS compat: a string 2nd arg is
+   *                                          the stack trace, stored as `stack`
+   *                                          (NestJS's error(msg, stack, context))
+   *   error(msg, 'stackString', 'Context') — full NestJS app.useLogger forward
    *   error(msg, err: Error)               — Error auto-serialized to err field
    *   error(msg, err: Error, { orgId })    — Error + extra context
    *   error(msg, { err, orgId })           — Error embedded in LogContext
