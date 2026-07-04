@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import axios from 'axios';
+import type { LogLevel } from '@nestjs/common';
 import type { InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 import {
   KFLogger,
@@ -348,6 +349,57 @@ describe('KFLogger', () => {
       await flush();
       expect(lines()).toHaveLength(1);
       expect(field(lines()[0], 'msg')).toBe('info is visible');
+    });
+
+    // LOGGER-BUG-012: NestJS's empty-levels array means "disable all logging".
+    // The old `?? 'info'` fallback kept info/warn/error/fatal flowing; the fix
+    // sets pino to 'silent' so an operator that disables logging via
+    // setLogLevels([]) truly silences every level.
+    it('setLogLevels([]) silences every level (NestJS empty-array contract) (LOGGER-BUG-012)', async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, level: 'trace', destination: dest });
+
+      logger.setLogLevels([]);
+      logger.verbose('suppressed');
+      logger.debug('suppressed');
+      logger.info('suppressed');
+      logger.warn('suppressed');
+      logger.error('suppressed');
+      logger.fatal('suppressed');
+      await flush();
+
+      expect(lines()).toHaveLength(0);
+    });
+
+    // LOGGER-TEST-026/027: a non-empty array whose entries all fail to map is a
+    // typo / future-NestJS-level path — it must NOT silence (that is reserved
+    // for the explicit empty array) and must NOT throw; it falls back to 'info'.
+    it("setLogLevels(['bogus']) does not throw and falls back to 'info' — debug suppressed, info visible (LOGGER-TEST-026)", async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, level: 'debug', destination: dest });
+
+      expect(() => logger.setLogLevels(['bogus' as LogLevel])).not.toThrow();
+      logger.debug('suppressed');
+      logger.info('info is visible');
+      await flush();
+
+      expect(lines()).toHaveLength(1);
+      expect(field(lines()[0], 'msg')).toBe('info is visible');
+    });
+
+    // LOGGER-TEST-026: setLogLevels(['fatal']) suppresses error but still emits fatal.
+    it("setLogLevels(['fatal']) suppresses error but emits fatal (LOGGER-TEST-026)", async () => {
+      const { dest, lines } = makeTestDest();
+      const logger = new KFLogger({ service: 'test-svc', pretty: false, level: 'trace', destination: dest });
+
+      logger.setLogLevels(['fatal']);
+      logger.error('error suppressed');
+      logger.fatal('fatal visible');
+      await flush();
+
+      expect(lines()).toHaveLength(1);
+      expect(field(lines()[0], 'level')).toBe('fatal');
+      expect(field(lines()[0], 'msg')).toBe('fatal visible');
     });
   });
 

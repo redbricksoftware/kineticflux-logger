@@ -922,8 +922,19 @@ export class KFLogger implements LoggerService {
    *
    * NOTE: `'log'` maps to pino's `'info'` threshold (see NESTJS_TO_PINO).
    * `setLogLevels(['log'])` alone suppresses `verbose` and `debug` output.
+   *
+   * An EMPTY array honours the NestJS contract "no levels enabled" by setting
+   * pino to `'silent'` (suppresses every call) — NOT the `'info'` fallback used
+   * below, which would keep info/warn/error/fatal flowing. The empty-array
+   * silence is distinct from a non-empty array whose entries all fail to map
+   * (e.g. a typo or a future NestJS level with no NESTJS_TO_PINO entry): that
+   * defensively falls back to `'info'` rather than silencing on a mistake.
    */
   setLogLevels(levels: LogLevel[]): void {
+    if (levels.length === 0) {
+      this._pino.level = 'silent';
+      return;
+    }
     const pinoLevels = levels.map(l => NESTJS_TO_PINO[l]).filter(Boolean) as KFLogLevel[];
     const minLevel = LEVEL_ORDER.find(l => pinoLevels.includes(l)) ?? 'info';
     this._pino.level = minLevel;
