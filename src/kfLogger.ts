@@ -194,14 +194,16 @@ const SENSITIVE_KEY_SUFFIXES: readonly string[] = [
 ];
 
 /**
- * Normalize a key for credential matching: lowercase and strip `-`/`_`
- * separators. This collapses snake_case, camelCase, and kebab-case twins to one
- * canonical form so `private_key`, `privateKey`, and `private-key` all match the
+ * Normalize a key for credential matching: lowercase and strip `-`/`_`/`.`/
+ * whitespace separators. This collapses snake_case, camelCase, kebab-case,
+ * dot.case, and space-separated twins to one canonical form so `private_key`,
+ * `privateKey`, `private-key`, `private.key`, and `private key` all match the
  * same entry — closing the exact-match drift the audit flagged (LOGGER-SEC-006,
- * LOGGER-SEC-007). Matching stays key-name-based (never value-based).
+ * LOGGER-SEC-007; dot/space added for roulette L5). Matching stays
+ * key-name-based (never value-based).
  */
 function normalizeKey(key: string): string {
-  return key.toLowerCase().replace(/[-_]/g, '');
+  return key.toLowerCase().replace(/[-_.\s]/g, '');
 }
 
 /**
@@ -245,14 +247,17 @@ const MAX_REDACT_DEPTH = 100;
 
 /**
  * Total node budget per top-level redactDeep walk. A hard backstop against
- * pathologically large (very wide) meta objects; once exceeded, further nodes
- * are replaced with a marker. Well above any legitimate log payload.
+ * pathologically large meta objects; every FIELD visited (primitive values and
+ * array elements included, not just container entries — roulette L1) consumes
+ * one node, and once the budget is exceeded further values are replaced with a
+ * marker. Well above any legitimate log payload.
  */
 const MAX_REDACT_NODES = 100_000;
 
 const TRUNCATED_DEPTH = '[Truncated: max depth]';
 const TRUNCATED_NODES = '[Truncated: max nodes]';
 const CIRCULAR = '[Circular]';
+const THREW_ON_ACCESS = '[Threw on access]';
 
 /**
  * Per-walk redaction state. `seen` tracks the objects currently ON the recursion
@@ -266,11 +271,25 @@ interface RedactCtx {
   seen: WeakSet<object>;
   memo: WeakMap<object, unknown>;
   nodes: { n: number };
+  /**
+   * Count of path-dependent markers ([Circular], [Truncated: …], [Threw on
+   * access]) emitted so far in this walk. A subtree whose walk emitted one is
+   * NOT memoized: its output depends on WHERE the walk happened (what was on the
+   * stack / how deep it was), so serving it to a different reference path would
+   * bake a wrong marker into an otherwise-reachable subtree.
+   */
+  markers: { n: number };
   depth: number;
 }
 
 function newRedactCtx(): RedactCtx {
-  return { seen: new WeakSet(), memo: new WeakMap(), nodes: { n: 0 }, depth: 0 };
+  return { seen: new WeakSet(), memo: new WeakMap(), nodes: { n: 0 }, markers: { n: 0 }, depth: 0 };
+}
+
+/** Record a path-dependent marker emission (taints memoization for ancestors). */
+function marker<T>(ctx: RedactCtx, text: string): T {
+  ctx.markers.n++;
+  return text as unknown as T;
 }
 
 /**
@@ -297,14 +316,22 @@ function redactDeep<T>(value: T, ctx: RedactCtx = newRedactCtx()): T {
   if (Array.isArray(value)) {
     const arr = value as unknown as object;
     if (ctx.memo.has(arr)) return ctx.memo.get(arr) as T;          // shared subtree
-    if (ctx.depth >= MAX_REDACT_DEPTH) return TRUNCATED_DEPTH as unknown as T;
-    if (ctx.seen.has(arr)) return CIRCULAR as unknown as T;        // cycle
-    if (ctx.nodes.n++ >= MAX_REDACT_NODES) return TRUNCATED_NODES as unknown as T;
+    if (ctx.depth >= MAX_REDACT_DEPTH) return marker(ctx, TRUNCATED_DEPTH);
+    if (ctx.seen.has(arr)) return marker(ctx, CIRCULAR);           // cycle
+    if (ctx.nodes.n++ >= MAX_REDACT_NODES) return marker(ctx, TRUNCATED_NODES);
     ctx.seen.add(arr);
     const childCtx: RedactCtx = { ...ctx, depth: ctx.depth + 1 };
-    const out = value.map((item) => redactDeep(item, childCtx));
+    const markersBefore = ctx.markers.n;
+    // Per-element budget: each element consumes a node so a single very wide
+    // array is bounded, not just deeply nested ones (roulette L1).
+    const out = value.map((item) =>
+      ctx.nodes.n++ >= MAX_REDACT_NODES
+        ? marker<unknown>(ctx, TRUNCATED_NODES)
+        : redactDeep(item, childCtx),
+    );
     ctx.seen.delete(arr);
-    ctx.memo.set(arr, out);
+    // Memoize only marker-free output — see RedactCtx.markers (roulette M1).
+    if (ctx.markers.n === markersBefore) ctx.memo.set(arr, out);
     return out as unknown as T;
   }
   if (value !== null && typeof value === 'object') {
@@ -326,7 +353,11 @@ function redactDeep<T>(value: T, ctx: RedactCtx = newRedactCtx()): T {
     // raw TypeORM entity row with a `token`/`apiKey` column) still passes through
     // UNREDACTED. Contract: callers must log secrets only inside plain-object meta
     // fields (or an Error's own props), never embedded in an arbitrary class
-    // instance.
+    // instance. NOTE the check below is realm-sensitive: a plain object created in
+    // ANOTHER realm (node:vm, some deserializers) has a different
+    // `Object.prototype` identity and rides this class-instance passthrough
+    // unredacted — same LIMIT 2 contract, so don't log cross-realm objects
+    // carrying secrets (roulette L3).
     const proto = Object.getPrototypeOf(value as object);
     if (proto !== Object.prototype && proto !== null) {
       return value;
@@ -339,16 +370,17 @@ function redactDeep<T>(value: T, ctx: RedactCtx = newRedactCtx()): T {
     if (ctx.memo.has(obj)) return ctx.memo.get(obj) as T;
     // Depth/node caps: fail safe instead of throwing RangeError out of the log
     // call on pathologically deep/large meta (LOGGER-PERF-001).
-    if (ctx.depth >= MAX_REDACT_DEPTH) return TRUNCATED_DEPTH as unknown as T;
+    if (ctx.depth >= MAX_REDACT_DEPTH) return marker(ctx, TRUNCATED_DEPTH);
     // Cycle hit (the object is an ancestor of itself, still on the stack): return
     // a marker, NOT the raw object — emitting the original would bypass redaction
     // of its sensitive keys.
-    if (ctx.seen.has(obj)) return CIRCULAR as unknown as T;
-    if (ctx.nodes.n++ >= MAX_REDACT_NODES) return TRUNCATED_NODES as unknown as T;
+    if (ctx.seen.has(obj)) return marker(ctx, CIRCULAR);
+    if (ctx.nodes.n++ >= MAX_REDACT_NODES) return marker(ctx, TRUNCATED_NODES);
     ctx.seen.add(obj);
     const source = value as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     const childCtx: RedactCtx = { ...ctx, depth: ctx.depth + 1 };
+    const markersBefore = ctx.markers.n;
     // NOTE (logger-01-F7): we rebuild plain objects from Object.keys(), so
     // symbol-keyed and non-enumerable own properties are dropped from the log
     // output. Harmless for JSON-ish meta (string, enumerable keys); documented as
@@ -363,14 +395,26 @@ function redactDeep<T>(value: T, ctx: RedactCtx = newRedactCtx()): T {
       // other key (LOGGER-1).
       if (isSensitiveKey(key)) {
         out[key] = REDACTED;
+      } else if (ctx.nodes.n++ >= MAX_REDACT_NODES) {
+        // Per-key budget: every field consumes a node so a single very wide
+        // object is bounded too, not only container counts (roulette L1).
+        out[key] = marker(ctx, TRUNCATED_NODES);
       } else {
-        out[key] = redactDeep(source[key], childCtx);
+        // A throwing accessor (getter / Proxy get trap) on caller meta must not
+        // throw out of the caller's log call (roulette L2).
+        try {
+          out[key] = redactDeep(source[key], childCtx);
+        } catch {
+          out[key] = marker(ctx, THREW_ON_ACCESS);
+        }
       }
     }
-    // Pop from the stack, then memoize so future reference paths to this exact
-    // object reuse the output instead of re-walking it.
+    // Pop from the stack, then memoize — MARKER-FREE output only — so future
+    // reference paths to this exact object reuse it instead of re-walking. A
+    // walk that emitted [Circular]/[Truncated…]/[Threw…] is path-dependent and
+    // must not be served to other paths (roulette M1).
     ctx.seen.delete(obj);
-    ctx.memo.set(obj, out);
+    if (ctx.markers.n === markersBefore) ctx.memo.set(obj, out);
     return out as unknown as T;
   }
   return value;
@@ -598,8 +642,8 @@ function serializeErrorSafely(value: unknown, ctx: RedactCtx = newRedactCtx()): 
   const err = value;
   // Depth guard: a pathologically deep wrapped-error chain must not overflow the
   // stack out of the log call (LOGGER-PERF-001).
-  if (ctx.depth >= MAX_REDACT_DEPTH) return { type: err.name, message: TRUNCATED_DEPTH };
-  if (ctx.seen.has(err)) return { type: err.name, message: CIRCULAR };
+  if (ctx.depth >= MAX_REDACT_DEPTH) return { type: err.name, message: marker(ctx, TRUNCATED_DEPTH) };
+  if (ctx.seen.has(err)) return { type: err.name, message: marker(ctx, CIRCULAR) };
   ctx.seen.add(err);
   // Nested errors and own-property walks recurse one level deeper so the depth
   // cap actually bounds an error chain / wrapped graph.
@@ -661,6 +705,31 @@ function serializeErrorSafely(value: unknown, ctx: RedactCtx = newRedactCtx()): 
  * before JSON.stringify, so a mis-ordered call can't leak secrets into `msg`
  * (LOGGER-SEC-012/013). Class instances (incl. Error) keep their prior behavior.
  */
+/**
+ * Shallow-copy caller meta without letting a throwing accessor (getter / Proxy
+ * trap) throw out of the log call (roulette L2). An object spread (`{...meta}`)
+ * invokes every getter eagerly, so entry points must copy through this instead.
+ * Nested throwing accessors are handled by redactDeep's per-key guard.
+ */
+function safeShallowCopy(source: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(source);
+  } catch {
+    // A Proxy whose ownKeys trap throws: drop the meta rather than the log line.
+    return { meta: THREW_ON_ACCESS };
+  }
+  for (const key of keys) {
+    try {
+      out[key] = source[key];
+    } catch {
+      out[key] = THREW_ON_ACCESS;
+    }
+  }
+  return out;
+}
+
 function messageToString(message: unknown): string {
   if (typeof message === 'string') return message;
   if (message instanceof Error) return message.message;
@@ -727,13 +796,20 @@ function buildPino(options: KFLoggerOptions): PinoLogger {
       // (LOGGER-SEC-001..004). The rest of the object goes through the full
       // redactDeep walk so top-level credential-shaped KEYS are censored too.
       log: (obj: Record<string, unknown>) => {
-        if (obj.err instanceof Error) {
-          const { err, ...rest } = obj;
-          const redacted = redactDeep(rest);
-          redacted.err = err; // leave the live Error for the `err` serializer
-          return redacted;
+        // Belt-and-braces: redaction must NEVER throw out of the caller's log
+        // call (roulette L2). On an unexpected throw the meta is DROPPED (never
+        // emitted raw — that would bypass redaction) and replaced with a stub.
+        try {
+          if (obj.err instanceof Error) {
+            const { err, ...rest } = obj;
+            const redacted = redactDeep(rest);
+            redacted.err = err; // leave the live Error for the `err` serializer
+            return redacted;
+          }
+          return redactDeep(obj);
+        } catch {
+          return { redactionFailure: '[Threw during redaction — meta dropped]' };
         }
-        return redactDeep(obj);
       },
     },
     serializers: {
@@ -787,7 +863,9 @@ export class KFLogger implements LoggerService {
   }
 
   private _bindings(context?: string, meta?: Record<string, unknown>): Record<string, unknown> {
-    return { ...(meta ?? {}), ...(context ? { context } : {}) };
+    const out = safeShallowCopy(meta ?? {});
+    if (context) out.context = context;
+    return out;
   }
 
   /**
@@ -809,7 +887,10 @@ export class KFLogger implements LoggerService {
   ): void {
     if (!this._pino.isLevelEnabled(level)) return;
     if (contextOrMeta instanceof Error) {
-      this._pino[level]({ err: contextOrMeta }, messageToString(message));
+      // Keep the NestJS bound-logger context on the Error branch too — the
+      // non-error branch below applies it, and dropping it here silently lost
+      // the logger name on every `warn(msg, err, 'Ctx')` call (roulette L4).
+      this._pino[level](this._bindings(nestContext, { err: contextOrMeta }), messageToString(message));
       return;
     }
     const { context, meta } = this._resolve(contextOrMeta);
@@ -876,7 +957,7 @@ export class KFLogger implements LoggerService {
       // env-gated 5000-char cap here (logger-01-F5).
       if (errorOrMeta) extra = { ...extra, stack: capStack(errorOrMeta) };
     } else if (errorOrMeta && typeof errorOrMeta === 'object') {
-      extra = { ...extra, ...(errorOrMeta as Record<string, unknown>) };
+      extra = { ...extra, ...safeShallowCopy(errorOrMeta as Record<string, unknown>) };
     }
 
     // LOGGER-BUG-005 (extends logger-01-F4): promote a first-arg Error to `err`

@@ -116,9 +116,10 @@ Pretty output is determined by `shouldUsePretty(options)`:
 
 The following keys are replaced with `[REDACTED]` at **any depth**, inside objects
 and arrays — in call meta AND in `child()` bindings. Matching is
-**separator- and case-insensitive**: `-` and `_` are stripped and the key is
-lowercased before comparison, so `private_key`, `privateKey`, and `private-key`
-all match the same entry (no camel/snake/kebab twin can drift):
+**separator- and case-insensitive**: `-`, `_`, `.`, and whitespace are stripped
+and the key is lowercased before comparison, so `private_key`, `privateKey`,
+`private-key`, `private.key`, and `private key` all match the same entry (no
+camel/snake/kebab/dot/space twin can drift):
 
 ```
 authorization   password        token           secret
@@ -191,7 +192,7 @@ to the scrubbing `err` serializer rather than spread as bindings — so an
 `AxiosError`'s headers are never leaked and a plain `Error`'s message/stack are
 never silently dropped.
 
-**LIMIT 2 — class instances.** `redactDeep` only walks plain objects (`Object.prototype` or null prototype) and arrays. A class instance — `Date`, `Buffer`, a raw TypeORM entity, a Node `IncomingMessage` — is passed through to pino **untouched**. A sensitive own-field embedded in a class instance (e.g. a TypeORM entity row with a `token` or `apiKey` column) is **NOT redacted**. **`Error` (and `AxiosError`) is the one exception**: an `Error` at any position is routed through the safe error serializer (AxiosError credential scrub + credential-shaped own-property redaction), so you may log errors directly.
+**LIMIT 2 — class instances.** `redactDeep` only walks plain objects (`Object.prototype` or null prototype) and arrays. A class instance — `Date`, `Buffer`, a raw TypeORM entity, a Node `IncomingMessage` — is passed through to pino **untouched**. The plain-object check is **realm-sensitive**: an object built in another realm (`node:vm`, some deserializers) has a different `Object.prototype` identity and rides this same passthrough, so don't log cross-realm objects carrying secrets. A sensitive own-field embedded in a class instance (e.g. a TypeORM entity row with a `token` or `apiKey` column) is **NOT redacted**. **`Error` (and `AxiosError`) is the one exception**: an `Error` at any position is routed through the safe error serializer (AxiosError credential scrub + credential-shaped own-property redaction), so you may log errors directly.
 
 ```ts
 // BAD — entity is a class instance; its `apiKey` field passes through unredacted

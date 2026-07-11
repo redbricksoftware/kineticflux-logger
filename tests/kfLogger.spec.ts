@@ -1904,3 +1904,138 @@ describe('factory + module (L7)', () => {
     expect(provider!.useValue).toBeInstanceOf(KFLogger);
   });
 });
+
+// ─── Review-roulette findings 2026-07-11 ──────────────────────────────────────
+// M1 memo marker-baking, L1 node-budget width, L2 throwing accessor, L4
+// nestContext drop on the Error-2nd-arg branch, L5 normalizeKey separators,
+// L6 aggregateErrors key-name contract.
+describe('KFLogger roulette findings 2026-07-11', () => {
+  const capture = captureLogger;
+  const flushAsync = flush;
+
+  // M1: the memo must not bake a path-dependent [Circular] marker produced on
+  // one reference path into the output served to a DIFFERENT path. `child` is
+  // first walked under `root` (where `child.parent === root` IS an ancestor →
+  // [Circular]); reached again via `direct`, its `parent` is NOT an ancestor of
+  // the walk and must serialize as a real object (whose own `child` back-edge is
+  // the actual cycle point).
+  it('does not reuse a memoized [Circular] marker on an acyclic reference path (M1)', async () => {
+    const { logger, lines } = capture();
+    const root: Record<string, unknown> = {};
+    const child: Record<string, unknown> = { parent: root, data: 'real' };
+    root.child = child;
+    logger.log('marker reuse', { root, direct: child });
+    await flushAsync();
+    const line = lines()[0];
+    // Both paths keep the non-marker payload.
+    expect(field(line, 'root', 'child', 'data')).toBe('real');
+    expect(field(line, 'direct', 'data')).toBe('real');
+    // Via `direct`, parent is reachable acyclically: it must be an OBJECT whose
+    // own child back-edge is the circular point — not the baked string marker.
+    expect(field(line, 'direct', 'parent', 'child')).toBe('[Circular]');
+  });
+
+  // L1: the node budget must bound total FIELDS walked, not just container
+  // entries — a single very wide object must trip the cap.
+  it('truncates a single pathologically wide object at the node budget (L1)', async () => {
+    const { logger, lines } = capture();
+    const wide: Record<string, number> = {};
+    for (let i = 0; i < 100_001; i++) wide[`k${i}`] = i;
+    logger.log('wide meta', { wide });
+    await flushAsync();
+    const out = field(lines()[0], 'wide');
+    expect(out).toBeDefined();
+    const values = Object.values(out as Record<string, unknown>);
+    expect(values.some((v) => v === '[Truncated: max nodes]')).toBe(true);
+  });
+
+  // L2: a throwing accessor in plain-object meta must not throw out of the
+  // caller's logger.info(...) — the field gets a marker, siblings survive.
+  it('a throwing getter in meta does not throw out of the log call (L2)', async () => {
+    const { logger, lines } = capture();
+    const meta = {
+      ok: 1,
+      get evil(): string {
+        throw new Error('accessor exploded');
+      },
+      nested: {
+        fine: 'yes',
+        get deep(): string {
+          throw new Error('nested accessor exploded');
+        },
+      },
+    };
+    expect(() => logger.info('accessor safety', meta)).not.toThrow();
+    await flushAsync();
+    const line = lines()[0];
+    expect(field(line, 'msg')).toBe('accessor safety');
+    expect(field(line, 'ok')).toBe(1);
+    expect(field(line, 'evil')).toBe('[Threw on access]');
+    expect(field(line, 'nested', 'fine')).toBe('yes');
+    expect(field(line, 'nested', 'deep')).toBe('[Threw on access]');
+  });
+
+  // L4: warn/log/debug/verbose/fatal with an Error 2nd arg must still apply the
+  // 3rd-arg NestJS bound-logger context, like the non-error branch does.
+  it('keeps nestContext when an Error is the 2nd arg to warn (L4)', async () => {
+    const { logger, lines } = capture();
+    logger.warn('partial failure', new Error('downstream 503') as unknown as never, 'SyncService');
+    await flushAsync();
+    const line = lines()[0];
+    expect(field(line, 'context')).toBe('SyncService');
+    expect(field(line, 'err', 'message')).toBe('downstream 503');
+  });
+
+  // L5: credential keys with `.` or space separators must normalize into the
+  // same membership/suffix rules as -/_ twins.
+  it('redacts dot- and space-separated credential keys (L5)', async () => {
+    const { logger, lines } = capture();
+    logger.info('separators', {
+      'api.key': 'SEP-DOT-SECRET',
+      'api key': 'SEP-SPACE-SECRET',
+      'client.secret': 'SEP-DOT-CLIENT',
+      'rate.limit': 'not-secret',
+    });
+    await flushAsync();
+    const line = lines()[0];
+    expect(field(line, 'api.key')).toBe('[REDACTED]');
+    expect(field(line, 'api key')).toBe('[REDACTED]');
+    expect(field(line, 'client.secret')).toBe('[REDACTED]');
+    expect(field(line, 'rate.limit')).toBe('not-secret');
+    expect(JSON.stringify(line)).not.toContain('SEP-DOT-SECRET');
+    expect(JSON.stringify(line)).not.toContain('SEP-SPACE-SECRET');
+  });
+
+  // L6: contract test — the safe AggregateError re-derivation keys on
+  // pino-std-serializers' `aggregateErrors` field name. If pino renames it, this
+  // fails loudly instead of the scrub branch silently going dead.
+  it('serializes AggregateError under the aggregateErrors key with nested AxiosError scrubbed (L6)', async () => {
+    const { logger, lines } = capture();
+    const nested = new Error('Request failed with status code 401') as Error & Record<string, unknown>;
+    nested.name = 'AxiosError';
+    nested.isAxiosError = true;
+    nested.config = {
+      url: 'https://api.vendor.com/oauth/token',
+      method: 'post',
+      headers: { Authorization: 'Bearer AGG-LEAK-BEARER' },
+      data: '{"client_secret":"AGG-LEAK-CLIENT"}',
+    };
+    nested.response = { status: 401, data: { access_token: 'AGG-LEAK-AT' } };
+    const agg = new AggregateError([nested], 'all vendor calls failed');
+    logger.error('aggregate failure', agg);
+    await flushAsync();
+    const line = lines()[0];
+    // Key-name contract: the scrub branch fires on `aggregateErrors`.
+    const entries = field(line, 'err', 'aggregateErrors');
+    expect(Array.isArray(entries)).toBe(true);
+    expect(field(line, 'err', 'aggregateErrors', 0, 'message')).toBe(
+      'Request failed with status code 401',
+    );
+    // Nested axios credential surfaces are gone end-to-end.
+    expect(field(line, 'err', 'aggregateErrors', 0, 'config', 'data')).toBeUndefined();
+    const serialized = JSON.stringify(line);
+    expect(serialized).not.toContain('AGG-LEAK-BEARER');
+    expect(serialized).not.toContain('AGG-LEAK-CLIENT');
+    expect(serialized).not.toContain('AGG-LEAK-AT');
+  });
+});
