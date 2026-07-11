@@ -536,6 +536,101 @@ describe('KFLoggerMock', () => {
     expect(mock.calls[0].context).toBe('SomeContext');
     expect(mock.calls[0].meta).toBeUndefined();
   });
+
+  // Parity with the real logger's current surface (roulette 2026-07-11 mock findings F2–F7).
+  describe('real-logger parity (roulette F2–F7)', () => {
+    it('bare error(Error) promotes the first-arg Error to err, message = err.message (F2)', () => {
+      const mock = new KFLoggerMock();
+      const err = new Error('exploded');
+      mock.error(err);
+      expect(mock.calls[0].err).toBe(err);
+      expect(mock.calls[0].message).toBe('exploded');
+      expect(mock.calls[0].level).toBe('error');
+    });
+
+    it('error(err, {meta}) keeps the first-arg Error promotion alongside meta (F2)', () => {
+      const mock = new KFLoggerMock();
+      const err = new Error('exploded');
+      mock.error(err, { orgId: 'o-1' });
+      expect(mock.calls[0].err).toBe(err);
+      expect(mock.calls[0].meta).toEqual({ orgId: 'o-1' });
+    });
+
+    it('an object message is JSON-stringified like the real logger (F2)', () => {
+      const mock = new KFLoggerMock();
+      mock.log({ a: 1 });
+      expect(mock.calls[0].message).toBe(JSON.stringify({ a: 1 }));
+    });
+
+    it('an Error in the meta slot of warn() is promoted to err, not stored as meta (F3)', () => {
+      const mock = new KFLoggerMock();
+      const err = new Error('careful');
+      mock.warn('watch out', err);
+      expect(mock.calls[0].err).toBe(err);
+      expect(mock.calls[0].meta).toBeUndefined();
+    });
+
+    it('Error-in-meta promotion applies to every non-error level (F3)', () => {
+      const mock = new KFLoggerMock();
+      const err = new Error('e');
+      mock.log('m', err);
+      mock.debug('m', err);
+      mock.verbose('m', err);
+      mock.fatal('m', err);
+      for (const call of mock.calls) {
+        expect(call.err).toBe(err);
+        expect(call.meta).toBeUndefined();
+      }
+    });
+
+    it('warn(msg, err, nestContext) keeps the bound-logger context on the Error branch (F3/L4)', () => {
+      const mock = new KFLoggerMock();
+      const err = new Error('e');
+      mock.warn('m', err, 'BoundLogger');
+      expect(mock.calls[0].err).toBe(err);
+      expect(mock.calls[0].context).toBe('BoundLogger');
+    });
+
+    it('error(msg, stackString) stores the string as stack, not context (F4)', () => {
+      const mock = new KFLoggerMock();
+      mock.error('boom', 'Error: boom\n    at somewhere');
+      expect(mock.calls[0].stack).toBe('Error: boom\n    at somewhere');
+      expect(mock.calls[0].context).toBeUndefined();
+    });
+
+    it('error(msg, stackString, contextString) captures both stack and context (F4)', () => {
+      const mock = new KFLoggerMock();
+      mock.error('boom', 'Error: boom\n    at somewhere', 'HttpExceptionFilter');
+      expect(mock.calls[0].stack).toBe('Error: boom\n    at somewhere');
+      expect(mock.calls[0].context).toBe('HttpExceptionFilter');
+    });
+
+    it('log(msg, {meta}, nestContext) records meta AND context together (F5/F6)', () => {
+      const mock = new KFLoggerMock();
+      mock.log('m', { orgId: 'o-1' }, 'FooService');
+      expect(mock.calls[0].meta).toEqual({ orgId: 'o-1' });
+      expect(mock.calls[0].context).toBe('FooService');
+    });
+
+    it('an explicit string 2nd arg wins over the nestContext 3rd arg (F5)', () => {
+      const mock = new KFLoggerMock();
+      mock.log('m', 'Explicit', 'Nest');
+      expect(mock.calls[0].context).toBe('Explicit');
+    });
+
+    it('error(msg, {meta}, contextString) forwards the 3rd arg instead of dropping it (F7)', () => {
+      const mock = new KFLoggerMock();
+      mock.error('m', { orgId: 'o-1' }, 'Ctx');
+      expect(mock.calls[0].meta).toEqual({ orgId: 'o-1' });
+      expect(mock.calls[0].context).toBe('Ctx');
+    });
+
+    it('error(msg, {a}, {b}) merges both object args into meta like the real bindings spread (F7)', () => {
+      const mock = new KFLoggerMock();
+      mock.error('m', { a: 1 }, { b: 2 });
+      expect(mock.calls[0].meta).toEqual({ b: 2, a: 1 });
+    });
+  });
 });
 
 describe('KFLogger redaction (HIGH-1)', () => {
