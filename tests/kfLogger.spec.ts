@@ -2039,3 +2039,82 @@ describe('KFLogger roulette findings 2026-07-11', () => {
     expect(serialized).not.toContain('AGG-LEAK-AT');
   });
 });
+
+describe('reserved structural keys in caller meta (roulette types.ts M1)', () => {
+  it('meta cannot override the per-line service identity on info()', async () => {
+    const { dest, lines } = makeTestDest();
+    const logger = new KFLogger({ service: 'real-svc', pretty: false, destination: dest });
+
+    logger.info('hello', { service: 'spoofed-svc', orgId: 'org-1' });
+    await flush();
+
+    expect(field(lines()[0], 'service')).toBe('real-svc');
+    expect(field(lines()[0], 'meta_service')).toBe('spoofed-svc');
+    expect(field(lines()[0], 'orgId')).toBe('org-1');
+  });
+
+  it('renames every reserved structural key (level/msg/time/pid/hostname) instead of colliding', async () => {
+    const { dest, lines } = makeTestDest();
+    const logger = new KFLogger({ service: 'real-svc', pretty: false, destination: dest });
+
+    logger.info('hello', { level: 'fatal', msg: 'spoofed-msg', time: 0, pid: -1, hostname: 'spoofed-host' });
+    await flush();
+
+    const line = lines()[0];
+    expect(field(line, 'level')).toBe('info');
+    expect(field(line, 'msg')).toBe('hello');
+    expect(field(line, 'meta_level')).toBe('fatal');
+    expect(field(line, 'meta_msg')).toBe('spoofed-msg');
+    expect(field(line, 'meta_time')).toBe(0);
+    expect(field(line, 'meta_pid')).toBe(-1);
+    expect(field(line, 'meta_hostname')).toBe('spoofed-host');
+  });
+
+  it('error() meta object in the 2nd-arg slot cannot override service', async () => {
+    const { dest, lines } = makeTestDest();
+    const logger = new KFLogger({ service: 'real-svc', pretty: false, destination: dest });
+
+    logger.error('boom', { service: 'spoofed-svc' });
+    await flush();
+
+    expect(field(lines()[0], 'service')).toBe('real-svc');
+    expect(field(lines()[0], 'meta_service')).toBe('spoofed-svc');
+  });
+
+  it('child() bound context cannot override service', async () => {
+    const { dest, lines } = makeTestDest();
+    const logger = new KFLogger({ service: 'real-svc', pretty: false, destination: dest });
+
+    logger.child({ service: 'spoofed-svc', correlationId: 'c-1' }).info('from child');
+    await flush();
+
+    expect(field(lines()[0], 'service')).toBe('real-svc');
+    expect(field(lines()[0], 'meta_service')).toBe('spoofed-svc');
+    expect(field(lines()[0], 'correlationId')).toBe('c-1');
+  });
+
+  it('context and err keep their existing documented behavior (not renamed)', async () => {
+    const { dest, lines } = makeTestDest();
+    const logger = new KFLogger({ service: 'real-svc', pretty: false, destination: dest });
+
+    logger.info('hello', { context: 'MetaCtx' });
+    await flush();
+
+    expect(field(lines()[0], 'context')).toBe('MetaCtx');
+    expect(field(lines()[0], 'meta_context')).toBeUndefined();
+  });
+});
+
+describe('service name validation (roulette types.ts L4)', () => {
+  it('constructor throws on an empty service name', () => {
+    expect(() => new KFLogger({ service: '' })).toThrow(/non-empty/);
+  });
+
+  it('constructor throws on a whitespace-only service name', () => {
+    expect(() => new KFLogger({ service: '   ' })).toThrow(/non-empty/);
+  });
+
+  it('createLogger enforces the same guard', () => {
+    expect(() => createLogger({ service: '' })).toThrow(/non-empty/);
+  });
+});

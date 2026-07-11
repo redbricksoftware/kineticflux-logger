@@ -730,6 +730,30 @@ function safeShallowCopy(source: Record<string, unknown>): Record<string, unknow
   return out;
 }
 
+/**
+ * pino structural / base-binding keys that caller meta must never override
+ * (roulette types.ts M1). `service` is the per-line routing identity from
+ * `base`; `level`/`time`/`msg`/`pid`/`hostname` are structural fields pino
+ * emits itself. pino writes base bindings first and per-call bindings after,
+ * so a duplicate key survives serialization and JSON.parse downstream resolves
+ * it to the CALLER's value — silently spoofing the line's identity. Colliding
+ * keys are renamed to `meta_<key>` so the data still lands, without the
+ * collision. `context` (documented per-call binding) and `err` (Error
+ * promotion contract) are deliberately NOT reserved.
+ */
+const RESERVED_BINDING_KEYS: readonly string[] = ['service', 'level', 'time', 'msg', 'pid', 'hostname'];
+
+/** Rename reserved structural keys in place (callers pass a fresh copy). */
+function renameReservedKeys(meta: Record<string, unknown>): Record<string, unknown> {
+  for (const key of RESERVED_BINDING_KEYS) {
+    if (key in meta) {
+      meta[`meta_${key}`] = meta[key];
+      delete meta[key];
+    }
+  }
+  return meta;
+}
+
 function messageToString(message: unknown): string {
   if (typeof message === 'string') return message;
   if (message instanceof Error) return message.message;
@@ -846,6 +870,12 @@ export class KFLogger implements LoggerService {
   private readonly _pino: PinoLogger;
 
   constructor(options: KFLoggerOptions, _pinoOverride?: PinoLogger) {
+    // Fail fast at boot: `service` is the sole required field and the routing
+    // identity every log line is filtered on — an empty value would silently
+    // defeat service-level filtering fleet-wide (roulette types.ts L4).
+    if (typeof options.service !== 'string' || options.service.trim() === '') {
+      throw new Error('KFLogger requires a non-empty `service` name');
+    }
     this.service = options.service;
     this._pino = _pinoOverride ?? buildPino(options);
   }
@@ -863,7 +893,7 @@ export class KFLogger implements LoggerService {
   }
 
   private _bindings(context?: string, meta?: Record<string, unknown>): Record<string, unknown> {
-    const out = safeShallowCopy(meta ?? {});
+    const out = renameReservedKeys(safeShallowCopy(meta ?? {}));
     if (context) out.context = context;
     return out;
   }
@@ -957,7 +987,7 @@ export class KFLogger implements LoggerService {
       // env-gated 5000-char cap here (logger-01-F5).
       if (errorOrMeta) extra = { ...extra, stack: capStack(errorOrMeta) };
     } else if (errorOrMeta && typeof errorOrMeta === 'object') {
-      extra = { ...extra, ...safeShallowCopy(errorOrMeta as Record<string, unknown>) };
+      extra = { ...extra, ...renameReservedKeys(safeShallowCopy(errorOrMeta as Record<string, unknown>)) };
     }
 
     // LOGGER-BUG-005 (extends logger-01-F4): promote a first-arg Error to `err`
@@ -992,7 +1022,9 @@ export class KFLogger implements LoggerService {
     // Redact the bound context BEFORE pino freezes it: pino serializes child
     // bindings at creation time, ahead of the formatters.log hook, so an
     // un-redacted secret here would leak in cleartext on every line. (HIGH-2)
-    const safe = redactDeep(boundContext as Record<string, unknown>);
+    // Fresh copy before renameReservedKeys: redactDeep returns the SAME ref for
+    // a non-plain input (LIMIT 2), and the caller's object must not be mutated.
+    const safe = renameReservedKeys({ ...redactDeep(boundContext as Record<string, unknown>) });
     return KFLogger._fromPino(this.service, this._pino.child(safe));
   }
 
