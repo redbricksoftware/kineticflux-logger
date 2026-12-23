@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import axios from 'axios';
-import { HttpException, type LogLevel } from '@nestjs/common';
+import { HttpException, type LogLevel, type ValueProvider } from '@nestjs/common';
 import type { InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 import {
   KFLogger,
@@ -2010,9 +2010,7 @@ describe('factory + module (L7)', () => {
     expect(mod.global).toBe(true);
     expect(mod.exports).toContain(KFLogger);
     const provider = mod.providers?.find(
-      (p): p is { provide: unknown; useValue: unknown } =>
-        typeof p === 'object' && p !== null && 'provide' in p &&
-        (p as { provide: unknown }).provide === KFLogger,
+      (p): p is ValueProvider => 'provide' in p && p.provide === KFLogger,
     );
     expect(provider).toBeDefined();
     expect(provider!.useValue).toBeInstanceOf(KFLogger);
