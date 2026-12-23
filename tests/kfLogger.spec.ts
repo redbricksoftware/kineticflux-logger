@@ -2283,8 +2283,8 @@ describe('KFLogger objects attached to an Error (logger-002-01)', () => {
 
 describe('KFLogger database errors (logger-002-02)', () => {
   // As typeorm's QueryFailedError: the fields of the driver's error are copied to it.
-  function queryFailed(detail: string): Error {
-    const fromDriver = { severity: 'ERROR', code: '23505', detail, table: 'users', constraint: 'UQ_email' };
+  function queryFailed(detail: string, code = '23505'): Error {
+    const fromDriver = { severity: 'ERROR', code, detail, table: 'users', constraint: 'UQ_email' };
     const driverError = Object.assign(new Error('duplicate key value violates unique constraint "UQ_email"'), fromDriver);
     return Object.assign(new Error(driverError.message), fromDriver, {
       query: 'UPDATE users SET password = $1 WHERE email = $2',
@@ -2311,15 +2311,115 @@ describe('KFLogger database errors (logger-002-02)', () => {
     const { logger, lines } = captureLogger();
     logger.error('save failed', queryFailed('Failing row contains (1, a@b.example, $2b$HASH, (x),\n null).'));
     await flush();
-    expect(field(lines()[0], 'err', 'detail')).toBe('Failing row contains ([REDACTED]).');
+    expect(field(lines()[0], 'err', 'detail')).toBe('Failing row contains [REDACTED]');
   });
 
   it('keeps a detail without values, such as that of a deadlock', async () => {
     const detail = 'Process 1 waits for ShareLock on transaction 2; blocked by process 3.';
     const { logger, lines } = captureLogger();
-    logger.error('save failed', queryFailed(detail));
+    logger.error('save failed', queryFailed(detail, '40P01'));
     await flush();
     expect(field(lines()[0], 'err', 'detail')).toBe(detail);
+  });
+
+  const logged = async (err: Error): Promise<Record<string, unknown>> => {
+    const { logger, lines } = captureLogger();
+    logger.error(err);
+    await flush();
+    expect(JSON.stringify(lines()[0])).not.toContain('SECRET');
+    return field(lines()[0], 'err') as Record<string, unknown>;
+  };
+  const pgError = (message: string, fields: Record<string, unknown>) =>
+    Object.assign(new Error(message), { severity: 'ERROR', routine: 'x', ...fields });
+
+  it.each([
+    ['Key (name)=(a) SECRET (b) already exists.', 'Key (name)=([REDACTED]) already exists.'],
+    ['Key (lower(email))=(SECRET)=(SECRET) already exists.', 'Key (lower(email))=([REDACTED]) already exists.'],
+    ['Key (a, b)=(1, SECRET) is not present in table "users".', 'Key (a, b)=([REDACTED]) is not present in table "users".'],
+    ['Schlüssel »(email)=(SECRET)« existiert bereits.', 'Schlüssel [REDACTED]'],
+    ['Fehlgeschlagene Zeile enthält (1, SECRET (x)).', 'Fehlgeschlagene Zeile enthält [REDACTED]'],
+  ])('keeps columns and words of the detail %s', async (detail, expected) => {
+    expect((await logged(pgError('refused', { code: '23505', detail }))).detail).toBe(expected);
+  });
+
+  it('leaves out the document that Postgres quotes when it refuses JSON', async () => {
+    const err = await logged(
+      pgError('invalid input syntax for type json', {
+        code: '22P02',
+        detail: 'Token "SECRET)=(SECRET" is invalid.',
+        where: 'JSON data, line 1: {"password":"SECRET\nunnamed portal parameter $1 = \'SECRET\'',
+        hint: 'Use "SECRET".',
+        internalQuery: 'SELECT SECRET',
+        table: 'users',
+      }),
+    );
+    expect(err).toMatchObject({
+      detail: 'Token [REDACTED]',
+      where: 'JSON data, line [REDACTED]',
+      hint: 'Use [REDACTED]',
+      internalQuery: '[REDACTED]',
+      table: 'users',
+      message: 'invalid input syntax for type json',
+    });
+  });
+
+  it('leaves out what a function of the database wrote into detail and hint', async () => {
+    const err = await logged(pgError('refused', { code: 'P0001', routine: 'exec_stmt_raise', detail: 'mail is SECRET', hint: 'not SECRET' }));
+    expect(err).toMatchObject({ detail: '[REDACTED]', hint: '[REDACTED]', message: 'refused' });
+  });
+
+  it('cuts a value from the message and the stack, also as the cause of another error', async () => {
+    const cause = pgError('invalid input syntax for type uuid: "SECRET\nSECRET"', { code: '22P02' });
+    expect((await logged(cause)).message).toBe('invalid input syntax for type uuid: [REDACTED]');
+    const err = await logged(new Error('load failed', { cause }));
+    expect(err.message).toBe('load failed: invalid input syntax for type uuid: [REDACTED]');
+    expect(err.stack).toContain('caused by: Error: invalid input syntax for type uuid: [REDACTED]\n');
+  });
+
+  it('keeps the message of a violated constraint', async () => {
+    const message = 'duplicate key value violates unique constraint "UQ_email"';
+    expect((await logged(pgError(message, { code: '23505' }))).message).toBe(message);
+  });
+
+  it('logs an error of mysql2 without its values', async () => {
+    const mysqlError = (errno: number, message: string) =>
+      Object.assign(new Error(message), { errno, sqlState: '23000', sqlMessage: message, sql: "INSERT INTO `user_roles` (email) VALUES ('SECRET')" });
+    expect(await logged(mysqlError(1062, "Duplicate entry 'SECRET' for key 'x' SECRET' for key 'users.email'"))).toMatchObject({
+      message: "Duplicate entry [REDACTED] for key 'users.email'",
+      sqlMessage: "Duplicate entry [REDACTED] for key 'users.email'",
+      sql: 'INSERT INTO user_roles [REDACTED]',
+    });
+    expect((await logged(mysqlError(1366, "Incorrect integer value: 'SECRET' for column 'a' at row 1"))).message).toBe('Incorrect integer value: [REDACTED]');
+    expect((await logged(mysqlError(1146, "Table 'app.users' doesn't exist"))).message).toBe("Table 'app.users' doesn't exist");
+  });
+
+  it('logs an error of mongodb without its values', async () => {
+    const message = 'E11000 duplicate key error collection: db.users index: email_1 dup key: { email: "SECRET" }';
+    class MongoBulkWriteError extends Error {
+      override get name(): string {
+        return 'MongoBulkWriteError';
+      }
+    }
+    const err = Object.assign(new MongoBulkWriteError(message), {
+      code: 11000,
+      keyPattern: { email: 1 },
+      keyValue: { email: 'SECRET' },
+      errorResponse: { errmsg: message, keyValue: { email: 'SECRET' } },
+      writeErrors: [{ err: { op: { email: 'SECRET' } }, index: 3, code: 11000 }],
+      result: new Map([['SECRET', 'SECRET']]),
+    });
+    expect(await logged(err)).toMatchObject({
+      message: 'E11000 duplicate key error collection: db.users index: email_1 dup key: [REDACTED]',
+      keyPattern: { email: 1 },
+      keyValue: { email: '[REDACTED]' },
+      writeErrors: [{ index: 3, code: 11000 }],
+    });
+  });
+
+  it('takes no longer for a long detail that looks like many keys', async () => {
+    const started = Date.now();
+    await logged(pgError('refused', { code: '23505', detail: `Key ${'=('.repeat(500_000)}` }));
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it('leaves parameters and detail of other errors alone', async () => {

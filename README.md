@@ -173,7 +173,15 @@ This scrub applies wherever the error appears in the log object — not only at 
 
 ioredis adds the refused command to its error (`err.command`), with all its arguments: of `AUTH` that is the password, of a write the data. Only the name of the command is logged, wherever the error appears.
 
-TypeORM adds the query and its bind parameters to a `QueryFailedError`. The query is logged, of the parameters only their number: they have no names to redact by, and hold password hashes and personal data. In the `detail` of a Postgres error the values of the row are redacted, the names of the columns stay.
+TypeORM adds the query and its bind parameters to a `QueryFailedError`. The query is logged, of the parameters only their number: they have no names to redact by, and hold password hashes and personal data.
+
+Databases quote the data of a refused row in their errors. Only what is known to hold no value is logged, in any language of the server:
+
+- **Postgres:** of `detail`, `hint` and `where` the words before the first value, and the columns of `Key (a, b)=(…)`. `internalQuery` is redacted. `code`, `constraint`, `table`, `column`, `schema` and `routine` stay.
+- **MySQL (mysql2):** of `sql` and `sqlMessage` the words before the first value, and the name of the key of a duplicate.
+- **MongoDB:** the field names of `keyValue`, and `index` and `code` of each write error.
+
+The `message` and the first line of the `stack` are cut where these servers are known to quote a value (`invalid input syntax for type uuid: [REDACTED]`). **They can still hold one**: a message that a function of the database raises, or one that you build yourself (``new Error(`failed: ${err.message}`)``), is logged as it is. See LIMIT 1. Log the error itself, not its message.
 
 ### Limits — what is NOT redacted
 

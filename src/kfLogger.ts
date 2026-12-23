@@ -1,6 +1,7 @@
 import pino from 'pino';
 import type { Logger as PinoLogger, LoggerOptions } from 'pino';
 import type { LoggerService, LogLevel } from '@nestjs/common';
+import { safeDatabaseField, safeErrorMessage, withSafeMessages } from './databaseErrors.js';
 import type { KFLoggerOptions, LogContext, KFLogLevel } from './types.js';
 
 /**
@@ -511,24 +512,6 @@ function isRedisCommand(value: unknown): value is { name: string } {
   return typeof value === 'object' && value !== null && 'args' in value && 'name' in value && typeof value.name === 'string';
 }
 
-/** Whether an error is one of TypeORM's: it carries the query with its bind parameters. */
-function isQueryError(err: Record<string, unknown>): boolean {
-  return typeof err.query === 'string' && typeof err.parameters === 'object' && err.parameters !== null;
-}
-
-/** Whether an error comes from a Postgres server, or is TypeORM's copy of such a one. */
-function isPostgresError(err: Record<string, unknown>): boolean {
-  return typeof err.severity === 'string' && typeof err.detail === 'string';
-}
-
-/**
- * Postgres quotes the values of the row in `detail`: `Key (email)=(a@b.c) already
- * exists.` and `Failing row contains (1, a@b.c, …).` The columns stay, the values go.
- */
-function redactRowValues(detail: string): string {
-  return detail.replace(/=\(.*\)/s, `=(${REDACTED})`).replace(/^(Failing row contains) \(.*\)/s, `$1 (${REDACTED})`);
-}
-
 /** An error of another realm or of a library's own class: no `Error`, but no plain data either. */
 function isForeignError(value: unknown): value is Error {
   return typeof value === 'object' && value !== null && !isPlainObjectOrArray(value) && 'message' in value && typeof value.message === 'string';
@@ -709,15 +692,13 @@ function projectError(err: Error, ctx: RedactCtx): unknown {
     }
 
     const liveVal = live[key];
+    const databaseField = safeDatabaseField(live, key);
     if (key === 'command' && isRedisCommand(liveVal)) {
       // ioredis adds the refused command with all it was given: of AUTH that is the
       // password, of a write the data (logger-920-01).
       serialized[key] = { name: liveVal.name };
-    } else if (key === 'parameters' && isQueryError(live)) {
-      // Bind parameters have no names to go by, and hold password hashes and personal data (logger-002-02).
-      serialized[key] = `[${Object.keys(liveVal as object).length} parameters]`;
-    } else if (key === 'detail' && isPostgresError(live)) {
-      serialized[key] = redactRowValues(liveVal as string);
+    } else if (databaseField) {
+      serialized[key] = databaseField.value;
     } else if (liveVal instanceof Error || isForeignError(liveVal)) {
       // A wrapper/own Error property (e.g. `originalError`) whose raw config the
       // std serializer copied verbatim — scrub it instead.
@@ -733,8 +714,9 @@ function projectError(err: Error, ctx: RedactCtx): unknown {
     }
   }
 
+  if (typeof serialized.message === 'string') serialized.message = withSafeMessages(serialized.message, err);
   if (typeof serialized.stack === 'string') {
-    serialized.stack = capStack(serialized.stack);
+    serialized.stack = capStack(withSafeMessages(serialized.stack, err));
   }
   ctx.seen.delete(err);
   return serialized;
@@ -799,7 +781,7 @@ function renameReservedKeys(meta: Record<string, unknown>): Record<string, unkno
 
 function messageToString(message: unknown): string {
   if (typeof message === 'string') return message;
-  if (message instanceof Error) return message.message;
+  if (message instanceof Error) return safeErrorMessage(message);
   if (message !== null && typeof message === 'object') {
     // Deep-redact PLAIN objects/arrays before stringifying; a class instance is
     // left as-is (consistent with LIMIT 2 — redactDeep short-circuits it anyway).
