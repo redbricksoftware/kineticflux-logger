@@ -1269,6 +1269,30 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     expect(refused.command.args).toEqual(['user', 'PASSWORD-1']);
   });
 
+  // Node adds the text that is no URL to its error, such as a REDIS_URL with its password. (logger-921-01)
+  it.each([
+    ['redis://:PASSWORD-1@h:99999999', undefined, '"input":"redis://[REDACTED]"'],
+    ['PASSWORD-1@h', undefined, '"input":"[REDACTED]"'],
+    ['/x?token=PASSWORD-1', 'http//:PASSWORD-1@h', '"base":"[REDACTED]"'],
+  ])('does not print the text of an invalid URL: %s', async (input, base, expected) => {
+    const { logger, lines } = capture();
+    let err: Error | undefined;
+    try {
+      new URL(input, base);
+    } catch (e) {
+      // Jest runs tests in a realm of their own, Node's error is of the outer one: here with its fields.
+      err = Object.assign(new TypeError((e as Error).message), { ...(e as Error) });
+    }
+    logger.error('start', err);
+    logger.error('start', new Error('outer', { cause: err }));
+    logger.error('start', new AggregateError([err], 'several'));
+    await flushAsync();
+    const text = JSON.stringify(lines()).replaceAll('\\"', '"');
+    expect(text).not.toContain('PASSWORD-1');
+    expect(text).toContain(expected);
+    expect(text).toContain('ERR_INVALID_URL');
+  });
+
   // LOGGER-SEC-008: an error carrying config+response is axios-shaped; scrub it
   // even when isAxiosError is explicitly false (a retry/wrapper lib can clone an
   // axios error and reset the flag). Fail closed — the structural scrub

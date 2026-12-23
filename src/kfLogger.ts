@@ -697,6 +697,9 @@ function projectError(err: Error, ctx: RedactCtx): unknown {
       // ioredis adds the refused command with all it was given: of AUTH that is the
       // password, of a write the data (logger-920-01).
       serialized[key] = { name: liveVal.name };
+    } else if ((key === 'input' || key === 'base') && live.code === 'ERR_INVALID_URL') {
+      // Node adds the text that is no URL, with its password. The scheme says which setting it was.
+      serialized[key] = `${typeof liveVal === 'string' ? (/^[a-z][a-z\d+.-]*:\/\//i.exec(liveVal)?.[0] ?? '') : ''}${REDACTED}`;
     } else if (databaseField) {
       serialized[key] = databaseField.value;
     } else if (liveVal instanceof Error || isForeignError(liveVal)) {
