@@ -169,6 +169,10 @@ not only inside the `AxiosError` header projection.
 
 This scrub applies wherever the error appears in the log object — not only at the top-level `err` key. An `AxiosError` logged under any other key (`{ error: err }`, `{ cause: err }`), nested (`{ ctx: { err } }`, `{ results: [{ err }] }`), or wrapped inside another `Error` (an error-valued own property such as `originalError`, or an `AggregateError`'s `errors`) is scrubbed the same way. Credential-shaped own properties attached to any `Error` (e.g. `Object.assign(new Error(), { token })`) are redacted too. (An error passed via `new Error(msg, { cause })` is safe because its message/stack are folded in as strings; the `cause`'s own `config` is never emitted.)
 
+### Redis errors
+
+ioredis adds the refused command to its error (`err.command`), with all its arguments: of `AUTH` that is the password, of a write the data. Only the name of the command is logged, wherever the error appears.
+
 ### Limits — what is NOT redacted
 
 **LIMIT 1 — message strings.** Redaction is key-based on structured fields only. Secrets embedded in a **string** message are **never scrubbed**:

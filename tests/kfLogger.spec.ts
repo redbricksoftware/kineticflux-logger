@@ -1250,6 +1250,25 @@ describe('KFLogger AxiosError credential scrub (logger.md HIGH-2)', () => {
     expect(field(lines()[0], 'err', 'config', 'headers', 'Content-Type')).toBe('application/json');
   });
 
+  // ioredis adds the refused command to its error: the arguments of AUTH are the password. (logger-920-01)
+  it.each([
+    ['at the top', (err: Error) => err],
+    ['as a cause', (err: Error) => Object.assign(new Error('outer'), { originalError: err })],
+    ['in an AggregateError', (err: Error) => new AggregateError([err], 'several')],
+  ])('names the command of a Redis error without its arguments, %s', async (_where, wrap) => {
+    const { logger, lines } = capture();
+    const refused = Object.assign(new Error('WRONGPASS invalid username-password pair'), {
+      command: { name: 'auth', args: ['user', 'PASSWORD-1'] },
+    });
+    logger.error('redis', wrap(refused));
+    logger.warn('redis', { err: wrap(refused), other: wrap(refused) });
+    await flushAsync();
+    const text = JSON.stringify(lines());
+    expect(text).not.toContain('PASSWORD-1');
+    expect(text.match(/"command":\{"name":"auth"\}/g)).toHaveLength(3);
+    expect(refused.command.args).toEqual(['user', 'PASSWORD-1']);
+  });
+
   // LOGGER-SEC-008: an error carrying config+response is axios-shaped; scrub it
   // even when isAxiosError is explicitly false (a retry/wrapper lib can clone an
   // axios error and reset the flag). Fail closed — the structural scrub

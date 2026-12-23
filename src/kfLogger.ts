@@ -506,6 +506,11 @@ function sanitizeUrl(url: string): string {
   return relative ? `${parsed.pathname}${parsed.search}${parsed.hash}` : parsed.toString();
 }
 
+/** What ioredis puts into the error of a refused command. */
+function isRedisCommand(value: unknown): value is { name: string } {
+  return typeof value === 'object' && value !== null && 'args' in value && 'name' in value && typeof value.name === 'string';
+}
+
 /** True only for a plain object (Object.prototype / null proto) or an array. */
 function isPlainObjectOrArray(value: unknown): boolean {
   if (Array.isArray(value)) return true;
@@ -678,7 +683,11 @@ function serializeErrorSafely(value: unknown, ctx: RedactCtx = newRedactCtx()): 
     }
 
     const liveVal = live[key];
-    if (liveVal instanceof Error) {
+    if (key === 'command' && isRedisCommand(liveVal)) {
+      // ioredis adds the refused command with all it was given: of AUTH that is the
+      // password, of a write the data (logger-920-01).
+      serialized[key] = { name: liveVal.name };
+    } else if (liveVal instanceof Error) {
       // A wrapper/own Error property (e.g. `originalError`) whose raw config the
       // std serializer copied verbatim — scrub it instead.
       serialized[key] = serializeErrorSafely(liveVal, childCtx);
