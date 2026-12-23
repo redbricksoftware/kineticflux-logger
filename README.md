@@ -173,6 +173,8 @@ This scrub applies wherever the error appears in the log object — not only at 
 
 ioredis adds the refused command to its error (`err.command`), with all its arguments: of `AUTH` that is the password, of a write the data. Only the name of the command is logged, wherever the error appears.
 
+TypeORM adds the query and its bind parameters to a `QueryFailedError`. The query is logged, of the parameters only their number: they have no names to redact by, and hold password hashes and personal data. In the `detail` of a Postgres error the values of the row are redacted, the names of the columns stay.
+
 ### Limits — what is NOT redacted
 
 **LIMIT 1 — message strings.** Redaction is key-based on structured fields only. Secrets embedded in a **string** message are **never scrubbed**:

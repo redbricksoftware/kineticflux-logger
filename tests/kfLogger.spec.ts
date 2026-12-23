@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import axios from 'axios';
-import type { LogLevel } from '@nestjs/common';
+import { HttpException, type LogLevel } from '@nestjs/common';
 import type { InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 import {
   KFLogger,
@@ -2230,5 +2230,105 @@ describe('service name validation (roulette types.ts L4)', () => {
 
   it('createLogger enforces the same guard', () => {
     expect(() => createLogger({ service: '' })).toThrow(/non-empty/);
+  });
+});
+
+// What code or a library attached to an Error is redacted like any other field.
+describe('KFLogger objects attached to an Error (logger-002-01)', () => {
+  const body = () => ({ message: 'bad', access_token: 'LEAK-1', nested: { password: 'LEAK-2', message: 'x' } });
+
+  it.each(['err', 'failure'])('redacts an attached object that has a message, at the %s key', async (key) => {
+    const { logger, lines } = captureLogger();
+    logger.error('call failed', { [key]: Object.assign(new Error('a'), { body: body() }) });
+    await flush();
+    expect(JSON.stringify(lines()[0])).not.toContain('LEAK');
+    expect(field(lines()[0], key, 'body')).toEqual({
+      message: 'bad',
+      access_token: '[REDACTED]',
+      nested: { password: '[REDACTED]', message: 'x' },
+    });
+  });
+
+  it('redacts the response object of a Nest HttpException', async () => {
+    const { logger, lines } = captureLogger();
+    logger.error(new HttpException({ message: 'bad', token: 'LEAK-1' }, 400));
+    await flush();
+    expect(JSON.stringify(lines()[0])).not.toContain('LEAK');
+    expect(field(lines()[0], 'err', 'response')).toEqual({ message: 'bad', token: '[REDACTED]' });
+  });
+
+  it('redacts an attached error that is no instance of Error, and keeps its message', async () => {
+    class ForeignError {
+      message = 'foreign';
+      token = 'LEAK-1';
+      isAxiosError = true;
+      config = { url: 'https://u:LEAK-3@api.invalid/x', data: 'LEAK-4' };
+      details = body();
+    }
+    const { logger, lines } = captureLogger();
+    logger.error('call failed', Object.assign(new Error('a'), { inner: new ForeignError() }));
+    await flush();
+    expect(JSON.stringify(lines()[0])).not.toContain('LEAK');
+    expect(field(lines()[0], 'err', 'inner', 'type')).toBe('ForeignError');
+    expect(field(lines()[0], 'err', 'inner', 'message')).toBe('foreign');
+  });
+
+  it('survives an attached object that refers to itself', async () => {
+    const loop: Record<string, unknown> = { message: 'bad', token: 'LEAK-1' };
+    loop.self = loop;
+    const { logger, lines } = captureLogger();
+    logger.error('call failed', Object.assign(new Error('a'), { body: loop }));
+    await flush();
+    expect(field(lines()[0], 'err', 'body')).toEqual({ message: 'bad', token: '[REDACTED]', self: '[Circular]' });
+  });
+});
+
+describe('KFLogger database errors (logger-002-02)', () => {
+  // As typeorm's QueryFailedError: the fields of the driver's error are copied to it.
+  function queryFailed(detail: string): Error {
+    const fromDriver = { severity: 'ERROR', code: '23505', detail, table: 'users', constraint: 'UQ_email' };
+    const driverError = Object.assign(new Error('duplicate key value violates unique constraint "UQ_email"'), fromDriver);
+    return Object.assign(new Error(driverError.message), fromDriver, {
+      query: 'UPDATE users SET password = $1 WHERE email = $2',
+      parameters: ['$2b$HASH', 'a@b.example'],
+      driverError,
+    });
+  }
+
+  it.each(['err', 'failure'])('logs how many parameters a query had, not their values, at the %s key', async (key) => {
+    const { logger, lines } = captureLogger();
+    logger.error('save failed', { [key]: queryFailed('Key (email)=(a@b.example) already exists.') });
+    await flush();
+    const text = JSON.stringify(lines()[0]);
+    expect(text).not.toContain('HASH');
+    expect(text).not.toContain('a@b.example');
+    expect(field(lines()[0], key, 'parameters')).toBe('[2 parameters]');
+    expect(field(lines()[0], key, 'query')).toBe('UPDATE users SET password = $1 WHERE email = $2');
+    expect(field(lines()[0], key, 'constraint')).toBe('UQ_email');
+    expect(field(lines()[0], key, 'detail')).toBe('Key (email)=([REDACTED]) already exists.');
+    expect(field(lines()[0], key, 'driverError', 'detail')).toBe('Key (email)=([REDACTED]) already exists.');
+  });
+
+  it('leaves out the values of a row that a constraint refused', async () => {
+    const { logger, lines } = captureLogger();
+    logger.error('save failed', queryFailed('Failing row contains (1, a@b.example, $2b$HASH, (x),\n null).'));
+    await flush();
+    expect(field(lines()[0], 'err', 'detail')).toBe('Failing row contains ([REDACTED]).');
+  });
+
+  it('keeps a detail without values, such as that of a deadlock', async () => {
+    const detail = 'Process 1 waits for ShareLock on transaction 2; blocked by process 3.';
+    const { logger, lines } = captureLogger();
+    logger.error('save failed', queryFailed(detail));
+    await flush();
+    expect(field(lines()[0], 'err', 'detail')).toBe(detail);
+  });
+
+  it('leaves parameters and detail of other errors alone', async () => {
+    const { logger, lines } = captureLogger();
+    logger.error('x', Object.assign(new Error('a'), { parameters: ['page'], detail: 'Field (a)=(b)' }));
+    await flush();
+    expect(field(lines()[0], 'err', 'parameters')).toEqual(['page']);
+    expect(field(lines()[0], 'err', 'detail')).toBe('Field (a)=(b)');
   });
 });

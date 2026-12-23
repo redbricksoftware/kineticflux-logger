@@ -438,8 +438,8 @@ function isAxiosLikeError(err: unknown): err is Error & {
   config?: Record<string, unknown>;
   response?: Record<string, unknown>;
 } {
-  if (!(err instanceof Error)) return false;
-  const e = err as unknown as Record<string, unknown>;
+  if (typeof err !== 'object' || err === null) return false;
+  const e = err as Record<string, unknown>;
   if (e.isAxiosError === true) return true;
   return 'config' in e && 'response' in e; // structural — flag-independent
 }
@@ -509,6 +509,29 @@ function sanitizeUrl(url: string): string {
 /** What ioredis puts into the error of a refused command. */
 function isRedisCommand(value: unknown): value is { name: string } {
   return typeof value === 'object' && value !== null && 'args' in value && 'name' in value && typeof value.name === 'string';
+}
+
+/** Whether an error is one of TypeORM's: it carries the query with its bind parameters. */
+function isQueryError(err: Record<string, unknown>): boolean {
+  return typeof err.query === 'string' && typeof err.parameters === 'object' && err.parameters !== null;
+}
+
+/** Whether an error comes from a Postgres server, or is TypeORM's copy of such a one. */
+function isPostgresError(err: Record<string, unknown>): boolean {
+  return typeof err.severity === 'string' && typeof err.detail === 'string';
+}
+
+/**
+ * Postgres quotes the values of the row in `detail`: `Key (email)=(a@b.c) already
+ * exists.` and `Failing row contains (1, a@b.c, …).` The columns stay, the values go.
+ */
+function redactRowValues(detail: string): string {
+  return detail.replace(/=\(.*\)/s, `=(${REDACTED})`).replace(/^(Failing row contains) \(.*\)/s, `$1 (${REDACTED})`);
+}
+
+/** An error of another realm or of a library's own class: no `Error`, but no plain data either. */
+function isForeignError(value: unknown): value is Error {
+  return typeof value === 'object' && value !== null && !isPlainObjectOrArray(value) && 'message' in value && typeof value.message === 'string';
 }
 
 /** True only for a plain object (Object.prototype / null proto) or an array. */
@@ -644,7 +667,10 @@ function serializeErrorSafely(value: unknown, ctx: RedactCtx = newRedactCtx()): 
     // already-redacted non-Error value). Nothing error-specific to do.
     return value;
   }
-  const err = value;
+  return projectError(value, ctx);
+}
+
+function projectError(err: Error, ctx: RedactCtx): unknown {
   // Depth guard: a pathologically deep wrapped-error chain must not overflow the
   // stack out of the log call (LOGGER-PERF-001).
   if (ctx.depth >= MAX_REDACT_DEPTH) return { type: err.name, message: marker(ctx, TRUNCATED_DEPTH) };
@@ -687,15 +713,23 @@ function serializeErrorSafely(value: unknown, ctx: RedactCtx = newRedactCtx()): 
       // ioredis adds the refused command with all it was given: of AUTH that is the
       // password, of a write the data (logger-920-01).
       serialized[key] = { name: liveVal.name };
-    } else if (liveVal instanceof Error) {
+    } else if (key === 'parameters' && isQueryError(live)) {
+      // Bind parameters have no names to go by, and hold password hashes and personal data (logger-002-02).
+      serialized[key] = `[${Object.keys(liveVal as object).length} parameters]`;
+    } else if (key === 'detail' && isPostgresError(live)) {
+      serialized[key] = redactRowValues(liveVal as string);
+    } else if (liveVal instanceof Error || isForeignError(liveVal)) {
       // A wrapper/own Error property (e.g. `originalError`) whose raw config the
       // std serializer copied verbatim — scrub it instead.
-      serialized[key] = serializeErrorSafely(liveVal, childCtx);
+      serialized[key] = projectError(liveVal, childCtx);
     } else if (isSensitiveKey(key)) {
       // Credential-shaped own property attached to the Error.
       serialized[key] = REDACTED;
     } else {
-      serialized[key] = redactDeep(serialized[key], childCtx);
+      // The live value, not the serializer's: that one turns anything with a `message`,
+      // such as the body of an answer, into a class instance, which redactDeep leaves
+      // as it is, with its credentials (logger-002-01).
+      serialized[key] = redactDeep(liveVal, childCtx);
     }
   }
 
