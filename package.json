@@ -39,7 +39,7 @@
     "kineticflux"
   ],
   "author": "Red Brick Software",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "dependencies": {
     "pino": "^10.4.0"
   },

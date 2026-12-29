@@ -1,4 +1,30 @@
-# @kineticflux/logger
+<h1 align="center">@kineticflux/logger</h1>
+
+<p align="center">
+  Structured pino-backed logger for Kinetic Flux NestJS services, with deep credential redaction.
+</p>
+
+<p align="center">
+  <a href="https://github.com/redbricksoftware/kineticflux-logger/blob/main/package.json"><img src="https://img.shields.io/github/package-json/v/redbricksoftware/kineticflux-logger?color=0ea5e9&label=version" alt="Version" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e" alt="License: MIT" /></a>
+  <a href="https://github.com/redbricksoftware/kineticflux-logger/actions/workflows/ci.yml"><img src="https://github.com/redbricksoftware/kineticflux-logger/actions/workflows/ci.yml/badge.svg?branch=main" alt="Build Status" /></a>
+  <a href="https://github.com/sponsors/redbricksoftware"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white" alt="Sponsor RedBrick Software" /></a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/NestJS-LoggerService-E0234E?logo=nestjs&logoColor=white" alt="NestJS LoggerService" />
+  <img src="https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white" alt="TypeScript 6" />
+  <img src="https://img.shields.io/badge/pino-10-687634?logo=pino&logoColor=white" alt="pino 10" />
+  <img src="https://img.shields.io/badge/module-Native%20ESM-6366f1" alt="Native ESM" />
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#entry-points">Entry Points</a> ·
+  <a href="#defaults">Defaults</a> ·
+  <a href="#redaction-contract">Redaction</a> ·
+  <a href="#license">License</a>
+</p>
 
 Structured pino-backed logger for kineticflux NestJS services. Implements the NestJS `LoggerService` interface, adds deep credential redaction, and ships a silent test double.
 
@@ -240,3 +266,7 @@ The `LogContext` type accepts `correlationId`, `userId`, `orgId`, and arbitrary 
 - `"type": "module"`, `moduleResolution: nodenext` — native ESM throughout.
 - Distributed **source-only**: `prepare` runs `tsc` on install, writing output to `dist/`. The `dist/` directory is gitignored and is NOT committed to the repository (unlike `@kineticflux/shared-dto`, which ships a committed `dist/`).
 - Consuming services import the built output via the two package `exports` subpaths: `.` (root) and `./testing`.
+
+## License
+
+[MIT](./LICENSE)
