@@ -47,7 +47,7 @@
     "@kineticflux/eslint-config": "github:redbricksoftware/kineticflux-eslint-config",
     "@nestjs/common": "^12.8.0",
     "@types/jest": "^30.0.0",
-    "@types/node": "^25.9.1",
+    "@types/node": "^26.6.12",
     "@typescript/native": "npm:typescript@^7.1.2",
     "axios": "^1.23.0",
     "eslint": "^10.17.0",
