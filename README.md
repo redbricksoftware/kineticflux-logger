@@ -267,6 +267,10 @@ The `LogContext` type accepts `correlationId`, `userId`, `orgId`, and arbitrary 
 - Distributed **source-only**: `prepare` runs `tsc` on install, writing output to `dist/`. The `dist/` directory is gitignored and is NOT committed to the repository (unlike `@kineticflux/shared-dto`, which ships a committed `dist/`).
 - Consuming services import the built output via the two package `exports` subpaths: `.` (root) and `./testing`.
 
+## Contributing
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
 ## License
 
 [MIT](./LICENSE)
