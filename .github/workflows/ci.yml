@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '25'
+          node-version: '26'
           cache: npm
       - name: Authenticate git for private @kineticflux deps
         run: |
